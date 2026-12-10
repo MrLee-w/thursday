@@ -1,0 +1,24 @@
+# secrets
+.env
+.env.*
+*.pem
+**/env
+**/secrets/
+
+# runtime / private being state (keep local or encrypt)
+being/memory/
+being/transcripts/
+being/diary/
+being/ledger/
+being/state/
+*.db
+*.sqlite
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+__pycache__/
+node_modules/
+.venv/

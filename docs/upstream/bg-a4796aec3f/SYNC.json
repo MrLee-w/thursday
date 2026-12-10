@@ -1,0 +1,47 @@
+{
+  "page_id": "bg-a4796aec3f",
+  "source_page": "https://cloud.infero.net/pages/bg-a4796aec3f/",
+  "document_title": "养一个 being：搭建指南",
+  "document_version": "v0.5",
+  "document_date": "2026-12-03",
+  "document_header_line": "草稿 v0.5 · 2026-12-03 · 千路写，行远审 · [English](README.md)",
+  "synced_at": "2026-12-10T17:35:41+0800",
+  "files": {
+    "BEING.md": {
+      "url": "https://cloud.infero.net/pages/bg-a4796aec3f/BEING.md",
+      "role": "zh-CN canonical (for agents)",
+      "sha256": "82cae1c1991ac3dc4bfec0557bbd8d8bbfefabcc5440d4d258f202b3038b4597",
+      "bytes": 23076,
+      "http_etag": "\"6b11087b-5a24\"",
+      "http_last_modified": "Thu, 03 Dec 2026 06:13:15 GMT"
+    },
+    "README_zh.md": {
+      "url": "https://cloud.infero.net/pages/bg-a4796aec3f/README_zh.md",
+      "role": "zh-CN alias (same as BEING.md on sync date)",
+      "sha256": "82cae1c1991ac3dc4bfec0557bbd8d8bbfefabcc5440d4d258f202b3038b4597",
+      "bytes": 23076,
+      "http_etag": "\"6b11087b-5a24\"",
+      "http_last_modified": "Thu, 03 Dec 2026 06:13:15 GMT"
+    },
+    "README.md": {
+      "url": "https://cloud.infero.net/pages/bg-a4796aec3f/README.md",
+      "role": "en",
+      "sha256": "ac27140f7e44ceb3dced9869decdc17c2ab39c483cd6e4790a76e17732fcf6d4",
+      "bytes": 27789,
+      "http_etag": "\"6b11087b-6c8d\"",
+      "http_last_modified": "Thu, 03 Dec 2026 06:13:15 GMT"
+    },
+    "index.html": {
+      "url": "https://cloud.infero.net/pages/bg-a4796aec3f/",
+      "role": "remote viewer shell (loads BEING.md)",
+      "sha256": "9b64a358513fdb6d0a38587f12bc689c6ea287d9f62be45a031788b944022947",
+      "bytes": 27365,
+      "http_etag": "\"6b11087b-6ae5\"",
+      "http_last_modified": "Thu, 03 Dec 2026 06:13:15 GMT"
+    }
+  },
+  "notes": [
+    "Product decisions live in docs/BEING_PRODUCT_PLAN.md; do not edit upstream mirrors to match the product.",
+    "Re-run scripts/sync-upstream.sh periodically; if sha256 changes, diff and decide whether the plan needs updates."
+  ]
+}
