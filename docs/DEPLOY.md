@@ -23,16 +23,18 @@ scripts/to-vps.sh root@你的VPS           # 全新：在 VPS 上从种子播一
 2. 把住处拷到 VPS 的 `/home/thursday/thursday/being/`。`.env`、`state/`、`.venv/` 不拷。
 3. 在 VPS 上运行部署。
 
-部署时脚本会问：
-- 仓库地址和分支（直接回车用默认值；`https://github.com/...` 会自动转成 SSH 地址）；
-- 飞书 App ID 和 App Secret；
-- 全新部署时，再选一个主模型。
+部署分 7 步，**前 3 步要你回答问题，之后全自动**（约 3~5 分钟），每一步都显示 `[n/7]`：
 
-第一次（或还连不上 GitHub 时）会生成运行用户的 SSH 密钥，**打印公钥**，引导你加到 GitHub：
-- 个人账号：https://github.com/settings/keys → New SSH key
-- 或仅本仓库：Settings → Deploy keys（只读即可）
+1. **准备系统**：装依赖、建运行用户。
+2. **代码仓库访问**：第一次问仓库地址（直接回车用默认值）。能直接访问就跳过；访问不了（私有仓库）就打印本机公钥，让你加到 GitHub：
+   - 推荐只加到这个仓库：仓库 → Settings → Deploy keys → Add deploy key，不用勾写权限；
+   - 或加到账号：https://github.com/settings/keys。
 
-加好后回车，脚本会测一下 `git@github.com` 再继续。密钥输入不回显，写进 `being/.env`，权限 600。仓库信息记在 `/etc/thursday-ops.conf`，只有 root 能读。
+   加好后直接回车，脚本会真正拉一次仓库来检查；不通会说明原因，再回车重试，输入 q 退出。
+3. **凭据与模型**：没配过飞书凭据就问 App ID / App Secret；全新部署再选主模型（付费模型当场输入 Key）。
+4. 拉取代码 → 5. 住处与凭据 → 6. 运行环境 → 7. 守卫与服务，最后打印状态和对账。
+
+哪一步出错，会提示是在哪一步；修好后重新选「部署 / 更新」即可，每一步都能重复跑。密钥输入不回显，写进 `being/.env`，权限 600。仓库信息记在 `/etc/thursday-ops.conf`，只有 root 能读。
 
 全新部署完成后，在飞书里私聊机器人一句话，第一个私聊的人会被登记为主人。
 

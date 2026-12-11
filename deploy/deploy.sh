@@ -4,7 +4,7 @@
 #   sudo bash deploy.sh           # 出菜单；直接回车 = 部署 / 更新
 #   sudo bash deploy.sh status    # 也可以直接带动作：deploy model keys status say attach logs restart upgrade stop
 #
-# 第一次运行会问代码仓库，并引导你把本机 SSH 公钥加到 GitHub；飞书凭据和模型也会现场问。
+# 部署时先把要你回答的问完（仓库访问、飞书凭据、模型），之后全自动。私有仓库会打印本机 SSH 公钥让你加到 GitHub。
 # 仓库信息记在 /etc/thursday-ops.conf（仅 root 可读）。每次更新后，这个脚本会用仓库里的最新版替换自己。
 set -euo pipefail
 [ "$(id -u)" = 0 ] || exec sudo -E bash "$0" "$@"
@@ -28,70 +28,41 @@ MODELS=(
 # ---------- 小工具 ----------
 
 say() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+ok() { printf '\033[1;32m✓ %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m%s\033[0m\n' "$*" >&2; }
 ask() { local v; read -rp "$1${2:+ [$2]}: " v; echo "${v:-${2:-}}"; }
 ask_secret() { local v; read -rsp "$1（输入不回显）: " v; echo >&2; echo "$v"; }
+ask_required() {
+  local v=""
+  while [ -z "$v" ]; do v=$(ask "$1"); [ -n "$v" ] || warn "不能为空"; done
+  echo "$v"
+}
+ask_secret_required() {
+  local v=""
+  while [ -z "$v" ]; do v=$(ask_secret "$1"); [ -n "$v" ] || warn "不能为空"; done
+  echo "$v"
+}
 confirm() { local v; read -rp "$1 [y/N]: " v; [[ "$v" =~ ^[Yy] ]]; }
 pause() { read -rp "回车返回菜单…" _ || true; }
+
+STEP=""
+STEP_N=0
+STEP_TOTAL=0
+step() {
+  STEP_N=$((STEP_N + 1))
+  STEP="$1"
+  printf '\n\033[1;34m[%d/%d] %s\033[0m\n' "$STEP_N" "$STEP_TOTAL" "$1"
+}
+on_error() {
+  warn ""
+  warn "✗ 在「${STEP:-未知步骤}」这一步出错了（上面是报错原文）。"
+  warn "  修好后重新运行脚本，选「部署 / 更新」即可；每一步都可以重复跑。"
+}
 
 save_ops_conf() {
   umask 077
   printf 'REPO_URL=%q\nBRANCH=%q\nRUN_USER=%q\nTIMEZONE=%q\n' \
     "$REPO_URL" "$BRANCH" "$RUN_USER" "$TIMEZONE" > "$OPS_CONF"
-}
-
-to_ssh_url() {
-  local u="$1"
-  if [[ "$u" =~ ^https://github.com/([^/]+)/([^/]+)(\.git)?/?$ ]]; then
-    echo "git@github.com:${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}.git"
-  elif [[ "$u" =~ ^git@github.com: ]]; then
-    echo "$u"
-  else
-    echo "$u"
-  fi
-}
-
-ensure_ssh_key() {
-  local sshdir="$UHOME/.ssh" key="$UHOME/.ssh/id_ed25519"
-  mkdir -p "$sshdir"
-  chmod 700 "$sshdir"
-  chown "$RUN_USER:" "$sshdir"
-  if [ ! -f "$key" ]; then
-    say "为运行用户 ${RUN_USER} 生成 SSH 密钥"
-    sudo -u "$RUN_USER" -H ssh-keygen -t ed25519 -N "" -f "$key" -C "thursday@$(hostname -s)"
-  fi
-  chmod 600 "$key"
-  chmod 644 "$key.pub"
-  PUBKEY=$(cat "$key.pub")
-}
-
-git_ssh_ok() {
-  sudo -u "$RUN_USER" -H env HOME="$UHOME" \
-    ssh -i "$UHOME/.ssh/id_ed25519" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
-    -T git@github.com 2>&1 | grep -qiE 'successfully authenticated|^Hi '
-}
-
-setup_git_access() {
-  ensure_ssh_key
-  say "把下面这行公钥加到 GitHub（私有仓库必须加，否则拉不下代码）"
-  echo
-  printf '\033[1m%s\033[0m\n' "$PUBKEY"
-  echo
-  echo "加到哪里（二选一）："
-  echo "  · 个人账号：https://github.com/settings/keys  →  New SSH key"
-  echo "  · 仅本仓库：仓库 Settings → Deploy keys → Add deploy key（只读即可）"
-  echo
-  read -rp "加好后回车继续…" _
-  if git_ssh_ok; then
-    echo "GitHub SSH 已通。"
-  else
-    warn "还连不上 GitHub。多半是公钥没加好，或这台机器访问不了 github.com。"
-    if confirm "再显示一次公钥并重试"; then
-      setup_git_access
-    else
-      warn "继续往下跑很可能会在拉代码时失败。"
-    fi
-  fi
 }
 
 user_vars() {
@@ -101,11 +72,12 @@ user_vars() {
   BEING="$REPO/being"
   T="$BEING/body/bin/thursday"
   ENVF="$BEING/.env"
+  SSH_KEY="$UHOME/.ssh/id_ed25519"
 }
 
 as_user() {
-  sudo -u "$RUN_USER" -H env XDG_RUNTIME_DIR="/run/user/$UID_N" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_N/bus" \
-    HOME="$UHOME" TERM="${TERM:-xterm-256color}" bash -lc "$*"
+  (cd / && sudo -u "$RUN_USER" -H env XDG_RUNTIME_DIR="/run/user/$UID_N" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID_N/bus" \
+    HOME="$UHOME" TERM="${TERM:-xterm-256color}" bash -lc "$*")
 }
 
 deployed() {
@@ -118,14 +90,15 @@ deployed() {
 }
 
 git_root() {
-  sudo -u "$RUN_USER" -H env HOME="$UHOME" \
-    GIT_SSH_COMMAND="ssh -i $UHOME/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
-    git -c "safe.directory=*" "$@"
+  (cd / && sudo -u "$RUN_USER" -H env HOME="$UHOME" GIT_TERMINAL_PROMPT=0 \
+    GIT_SSH_COMMAND="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15" \
+    git -c "safe.directory=*" "$@")
 }
 
 env_has() { [ -f "$ENVF" ] && grep -q "^$1=.\+" "$ENVF"; }
 
 set_env_key() {
+  mkdir -p "$(dirname "$ENVF")"
   touch "$ENVF"
   K="$1" V="$2" F="$ENVF" python3 - <<'PY'
 import os
@@ -133,7 +106,8 @@ k, v, f = os.environ["K"], os.environ["V"], os.environ["F"]
 lines = [l for l in open(f).read().splitlines() if l and not l.startswith(k + "=")]
 open(f, "w").write("\n".join(lines + ([f"{k}={v}"] if v else [])) + "\n")
 PY
-  chown "$RUN_USER:" "$ENVF"; chmod 600 "$ENVF"
+  chown "$RUN_USER:" "$ENVF"
+  chmod 600 "$ENVF"
 }
 
 key_var() {
@@ -160,17 +134,17 @@ PY"
 }
 
 restart_brain() {
-  say "重启主脑（续接原会话）"
+  echo "重启主脑（续接原会话）…"
   as_user "'$T' brain stop >/dev/null; systemctl --user restart thursday-brain"
   as_user "'$T' brain status" || true
 }
 
-commit_home() { as_user "cd '$BEING' && git add -A && git commit -qm '$1' || true"; }
+commit_home() { as_user "cd '$BEING' && git add -A && git commit -qm '$1'" >/dev/null 2>&1 || true; }
 
-# 选模型，并确保对应的 Key 在 .env 里。选中的模型名放在 PICKED。
+# 选模型。只问不写：选中的模型放 PICKED；要写进 .env 的 Key 放 PICKED_KEY / PICKED_VAL（不换 Key 时 PICKED_VAL 为空）。
 pick_model() {
-  local cur="${1:-}" i=1 entry choice key val
-  PICKED=""
+  local cur="${1:-}" i=1 entry choice
+  PICKED=""; PICKED_KEY=""; PICKED_VAL=""
   echo "可选模型（当前：${cur:-未设置}）："
   for entry in "${MODELS[@]}"; do
     printf '  %d) %-38s %s\n' "$i" "${entry%%|*}" "${entry#*|}"
@@ -185,130 +159,209 @@ pick_model() {
   else
     PICKED=$choice
   fi
-  [[ "$PICKED" == */* ]] || { warn "模型名要写成「厂商/模型」"; PICKED=""; return 1; }
-  key=$(key_var "$PICKED")
-  if [ -n "$key" ]; then
-    if env_has "$key" && ! confirm "$key 已经配过，要换新的吗"; then
+  if [[ "$PICKED" != */* ]]; then
+    warn "模型名要写成「厂商/模型」"; PICKED=""; return 1
+  fi
+  PICKED_KEY=$(key_var "$PICKED")
+  if [ -n "$PICKED_KEY" ]; then
+    if env_has "$PICKED_KEY" && ! confirm "$PICKED_KEY 已经配过，要换新的吗"; then
       return 0
     fi
-    val=$(ask_secret "$key")
-    if [ -n "$val" ]; then
-      set_env_key "$key" "$val"; echo "已写入 $key"; KEY_CHANGED=1
-    elif ! env_has "$key"; then
-      warn "没有 ${key}，$PICKED 用不了"; PICKED=""; return 1
+    PICKED_VAL=$(ask_secret "$PICKED_KEY")
+    if [ -z "$PICKED_VAL" ] && ! env_has "$PICKED_KEY"; then
+      warn "没有 ${PICKED_KEY}，$PICKED 用不了"; PICKED=""; return 1
     fi
   elif [ "${PICKED%%/*}" != opencode ]; then
     warn "不认识厂商「${PICKED%%/*}」，没法自动配 Key。可以在「密钥」菜单里按变量名手动加。"
   fi
 }
 
-# ---------- 部署 / 更新 ----------
-
-first_run_questions() {
-  if [ ! -f "$OPS_CONF" ]; then
-    say "第一次运行：代码仓库"
-    REPO_URL=$(ask "仓库地址" "$REPO_URL")
-    BRANCH=$(ask "分支" "$BRANCH")
-    REPO_URL=$(to_ssh_url "$REPO_URL")
-    save_ops_conf
-  else
-    REPO_URL=$(to_ssh_url "$REPO_URL")
+save_picked_key() {
+  if [ -n "$PICKED_KEY" ] && [ -n "$PICKED_VAL" ]; then
+    set_env_key "$PICKED_KEY" "$PICKED_VAL"
+    ok "已写入 $PICKED_KEY"
+    return 0
   fi
-  if ! git_ssh_ok; then
-    setup_git_access
-  else
-    ensure_ssh_key
-    echo "GitHub SSH 已可用（用户 ${RUN_USER}）。"
-  fi
+  return 1
 }
+
+# ---------- 部署 / 更新：准备（要你参与） ----------
 
 venv_ok() { python3 -c 'import ensurepip' >/dev/null 2>&1; }
 
 install_deps() {
-  say "系统依赖"
+  echo "安装系统依赖（可能要一两分钟）…"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
   local pyver
   pyver=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)
-  # Debian/Ubuntu 要装带版本号的包，光装 python3-venv 经常没有 ensurepip
-  apt-get install -y -qq git tmux cron python3 python3-venv python3-pip rsync curl ca-certificates e2fsprogs \
+  # Debian/Ubuntu 要装带版本号的 venv 包，光装 python3-venv 经常没有 ensurepip
+  apt-get install -y -qq git tmux cron python3 python3-venv python3-pip rsync curl ca-certificates e2fsprogs openssh-client \
     ${pyver:+python${pyver}-venv} >/dev/null
 }
 
 system_setup() {
   if ! command -v tmux >/dev/null || ! command -v git >/dev/null || ! command -v crontab >/dev/null \
-     || ! command -v rsync >/dev/null || ! venv_ok; then
+     || ! command -v rsync >/dev/null || ! command -v ssh-keygen >/dev/null || ! venv_ok; then
     install_deps
   fi
   systemctl enable --now cron >/dev/null 2>&1 || true
   timedatectl set-timezone "$TIMEZONE" 2>/dev/null || true
-  id "$RUN_USER" >/dev/null 2>&1 || { say "建运行用户 $RUN_USER"; useradd -m -s /bin/bash "$RUN_USER"; }
+  id "$RUN_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$RUN_USER"
   loginctl enable-linger "$RUN_USER"
   user_vars
   for _ in $(seq 1 20); do [ -d "/run/user/$UID_N" ] && break; sleep 0.5; done
+  ok "系统就绪（运行用户 ${RUN_USER}）"
 }
 
+repo_questions() {
+  if [ ! -f "$OPS_CONF" ]; then
+    REPO_URL=$(ask "代码仓库地址" "$REPO_URL")
+    save_ops_conf
+  fi
+}
+
+ssh_url() {
+  if [[ "$1" =~ ^https://github\.com/([^/]+)/([^/]+)$ ]]; then
+    echo "git@github.com:${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}.git"
+  else
+    echo "$1"
+  fi
+}
+
+ensure_ssh_key() {
+  install -d -m 700 -o "$RUN_USER" -g "$(id -gn "$RUN_USER")" "$UHOME/.ssh"
+  if [ ! -f "$SSH_KEY" ]; then
+    sudo -u "$RUN_USER" -H ssh-keygen -q -t ed25519 -N "" -f "$SSH_KEY" -C "thursday@$(hostname -s)"
+  fi
+}
+
+# 真正用 git 访问一次仓库来判断（ssh -T git@github.com 认证成功也会返回 1，不能拿它的退出码判断）
+repo_reachable() {
+  GIT_ERR=$(git_root ls-remote "$REPO_URL" HEAD 2>&1 >/dev/null) && return 0
+  return 1
+}
+
+ensure_git_access() {
+  if repo_reachable; then
+    ok "能访问代码仓库 $REPO_URL"
+    return 0
+  fi
+  # 公开仓库用 https 就能拉；私有仓库要 SSH 公钥
+  local url
+  url=$(ssh_url "$REPO_URL")
+  if [ "$url" != "$REPO_URL" ]; then
+    REPO_URL=$url
+    save_ops_conf
+    if repo_reachable; then ok "能访问代码仓库 $REPO_URL"; return 0; fi
+  fi
+  ensure_ssh_key
+  echo
+  echo "这台机器还不能拉代码。把下面这一整行公钥加到 GitHub："
+  echo
+  printf '\033[1m%s\033[0m\n' "$(cat "$SSH_KEY.pub")"
+  echo
+  echo "加到哪里（二选一）："
+  echo "  · 仅这个仓库（推荐）：仓库页面 → Settings → Deploy keys → Add deploy key，不用勾写权限"
+  echo "  · 你的账号：https://github.com/settings/keys → New SSH key"
+  echo
+  local a
+  while true; do
+    read -rp "加好后直接回车检查（q 退出）: " a
+    [ "$a" = q ] && exit 1
+    echo "检查中…"
+    if repo_reachable; then
+      ok "连上了"
+      return 0
+    fi
+    warn "还连不上：$(printf '%s' "$GIT_ERR" | tail -n 1)"
+    case "$GIT_ERR" in
+      *"Permission denied"*) warn "公钥还没生效：确认整行都复制了，并且加在 ${REPO_URL} 这个仓库（或你的账号）下。" ;;
+      *"not found"*|*"Repository not found"*) warn "仓库地址不对，或这把公钥没有这个仓库的权限。" ;;
+      *"timed out"*|*"Could not resolve"*) warn "这台机器连不上 github.com，检查网络或防火墙。" ;;
+    esac
+  done
+}
+
+FEISHU_ID_IN=""
+FEISHU_SECRET_IN=""
+
+collect_answers() {
+  if ! env_has FEISHU_APP_ID || ! env_has FEISHU_APP_SECRET; then
+    echo "飞书应用凭据（飞书开放平台 → 你的应用 → 凭证与基础信息）："
+    FEISHU_ID_IN=$(ask_required "App ID")
+    FEISHU_SECRET_IN=$(ask_secret_required "App Secret")
+  else
+    ok "飞书凭据已配置"
+  fi
+  if [ "$FRESH" = 1 ]; then
+    echo
+    echo "选主模型（以后在菜单「换模型」里随时改）："
+    until pick_model ""; do :; done
+  fi
+}
+
+write_answers() {
+  if [ -n "$FEISHU_ID_IN" ]; then
+    set_env_key FEISHU_APP_ID "$FEISHU_ID_IN"
+    set_env_key FEISHU_APP_SECRET "$FEISHU_SECRET_IN"
+    ok "飞书凭据已写入 .env（权限 600，不进 git）"
+  fi
+  if [ "$FRESH" = 1 ] && [ -n "${PICKED:-}" ]; then
+    save_picked_key || true
+    write_model "$PICKED"
+    ok "主模型：$PICKED"
+  fi
+}
+
+# ---------- 部署 / 更新：自动安装 ----------
+
 update_code() {
-  say "代码：${REPO}（${BRANCH}）"
-  mkdir -p "$REPO"
-  chown -R "$RUN_USER:" "$REPO"
+  install -d -o "$RUN_USER" -g "$(id -gn "$RUN_USER")" "$REPO"
   if [ -d "$REPO/.git" ]; then
-    git_root -C "$REPO" remote set-url origin "$REPO_URL" 2>/dev/null || true
+    git_root -C "$REPO" remote set-url origin "$REPO_URL"
     git_root -C "$REPO" fetch -q origin "$BRANCH"
     git_root -C "$REPO" checkout -q "$BRANCH"
     git_root -C "$REPO" merge -q --ff-only "origin/$BRANCH"
-  elif [ -d "$REPO" ] && [ "$(ls -A "$REPO" 2>/dev/null)" ]; then
-    # 先拷过来了住处（搬家）：就地接上仓库；being/ 在 .gitignore 里，不会被动到
+  elif [ -n "$(ls -A "$REPO")" ]; then
+    # 搬家：住处先拷过来了，就地接上仓库；being/ 在 .gitignore 里，不会被动到
+    chown -R "$RUN_USER:" "$REPO"
     git_root -C "$REPO" init -q
-    git_root -C "$REPO" remote add origin "$REPO_URL" 2>/dev/null || git_root -C "$REPO" remote set-url origin "$REPO_URL"
+    git_root -C "$REPO" remote add origin "$REPO_URL"
     git_root -C "$REPO" fetch -q origin "$BRANCH"
     git_root -C "$REPO" checkout -q -f -B "$BRANCH" "origin/$BRANCH"
   else
     git_root clone -q -b "$BRANCH" "$REPO_URL" "$REPO"
   fi
   chown -R "$RUN_USER:" "$REPO"
-  git_root -C "$REPO" log -1 --format='当前版本：%h %s（%cr）'
+  ok "$(git_root -C "$REPO" log -1 --format='代码版本：%h %s（%cr）')"
   local new="$REPO/deploy/deploy.sh"
   if [ -f "$new" ] && [ "$SELF" != "$(readlink -f "$new")" ] && ! cmp -s "$new" "$SELF"; then
-    cp "$new" "$SELF" && chmod +x "$SELF" && echo "运维脚本本身也更新了，下次运行就是新版。"
+    # 先写临时文件再 mv：正在运行的脚本不会被改到一半
+    install -m 755 "$new" "$SELF.new" && mv -f "$SELF.new" "$SELF"
+    echo "运维脚本本身也更新了，下次运行就是新版。"
   fi
 }
 
 seed_home() {
-  FRESH=0
-  if [ ! -d "$BEING/body" ]; then
-    say "播种新住处：$BEING"
-    as_user "cd '$REPO' && rsync -a --ignore-existing seed/being/ being/ && chmod +x being/body/bin/thursday being/body/bootstrap.sh"
-    FRESH=1
-  elif ! diff -rq --exclude __pycache__ "$REPO/seed/being/body" "$BEING/body" >/dev/null 2>&1; then
-    echo "提示：种子里的身体和住处里的不一样（多半是它自己改过），这里保留它的。要用种子覆盖，选菜单「升级身体」。"
-  fi
-}
-
-ensure_secrets() {
-  if ! env_has FEISHU_APP_ID || ! env_has FEISHU_APP_SECRET; then
-    say "飞书凭据（写进 ${ENVF}，权限 600，不进 git）"
-    set_env_key FEISHU_APP_ID "$(ask "FEISHU_APP_ID")"
-    set_env_key FEISHU_APP_SECRET "$(ask_secret "FEISHU_APP_SECRET")"
-  fi
   if [ "$FRESH" = 1 ]; then
-    say "选主模型（以后在菜单「换模型」里随时改）"
-    until pick_model ""; do :; done
-    write_model "$PICKED"
+    as_user "cd '$REPO' && rsync -a --ignore-existing seed/being/ being/ && chmod +x being/body/bin/thursday being/body/bootstrap.sh"
+    ok "从种子播了新住处"
+  else
+    ok "保留现有住处 $BEING"
+    if ! diff -rq --exclude __pycache__ "$REPO/seed/being/body" "$BEING/body" >/dev/null 2>&1; then
+      echo "  它的身体代码和种子不一样（多半是它自己改过），保留它的。要用种子覆盖，选菜单「升级身体」。"
+    fi
   fi
 }
 
 runtime() {
-  say "运行环境（Python 依赖、opencode、必读页、冒烟测试）"
-  if ! venv_ok; then
-    install_deps
-  fi
+  venv_ok || install_deps
   # 上次失败可能留下半截 .venv
-  if [ -d "$BEING/.venv" ] && [ ! -x "$BEING/.venv/bin/python" ]; then
-    rm -rf "$BEING/.venv"
-  fi
+  if [ -d "$BEING/.venv" ] && [ ! -x "$BEING/.venv/bin/python" ]; then rm -rf "$BEING/.venv"; fi
+  echo "装 Python 依赖和 opencode、生成必读页、跑冒烟测试（第一次要几分钟）…"
   if ! as_user "'$BEING/body/bootstrap.sh'"; then
-    warn "bootstrap 失败，补装 python-venv 后重试一次"
+    warn "第一次没成功，补装依赖后重试一次…"
     install_deps
     rm -rf "$BEING/.venv"
     as_user "'$BEING/body/bootstrap.sh'"
@@ -316,41 +369,72 @@ runtime() {
   if [ -d "$BEING/.git" ]; then
     as_user "cd '$BEING' && { git config user.name >/dev/null || git config user.name Thursday; } && { git config user.email >/dev/null || git config user.email thursday@localhost; }"
   else
-    as_user "'$T' init"
+    as_user "'$T' init" >/dev/null
   fi
+  ok "运行环境就绪"
 }
 
 install_guard() {
-  say "宪法和守卫（root 所有，being 改不了）"
   [ -d /etc/thursday ] || NEED_RESTART=1
-  RUN_USER="$RUN_USER" BEING="$BEING" bash "$REPO/deploy/guard/install.sh"
+  RUN_USER="$RUN_USER" BEING="$BEING" bash "$REPO/deploy/guard/install.sh" >/dev/null
+  ok "宪法和守卫已装（/etc/thursday，root 所有）"
 }
 
 services() {
-  say "托管与生物钟"
-  as_user "'$T' systemd install"
+  as_user "'$T' systemd install" >/dev/null
   as_user "'$T' cron install" >/dev/null
   as_user "systemctl --user restart thursday-feishu"
-  if [ "$NEED_RESTART" = 1 ]; then restart_brain; fi
+  if [ "$NEED_RESTART" = 1 ]; then restart_brain >/dev/null; fi
   commit_home deploy
   sleep 3
   /usr/local/sbin/thursday-guard >> /var/log/thursday-guard.log 2>&1 || true
+  ok "主脑、飞书守护进程、生物钟都已启动"
 }
 
 do_deploy() {
+  set -E
+  trap on_error ERR
   NEED_RESTART=0
+  STEP_N=0
+  STEP_TOTAL=7
+  say "部署 / 更新"
+  echo "前三步需要你回答几个问题；之后全自动，不用守着。"
+
+  step "准备系统"
   system_setup
-  first_run_questions
+  FRESH=0
+  [ -d "$BEING/body" ] || FRESH=1
+
+  step "代码仓库访问"
+  repo_questions
+  ensure_git_access
+
+  step "凭据与模型"
+  collect_answers
+  echo
+  echo "需要你操作的都问完了，下面自动进行（大约 3~5 分钟）。"
+
+  step "拉取代码"
   update_code
+
+  step "住处与凭据"
   seed_home
-  ensure_secrets
+  write_answers
+
+  step "运行环境"
   runtime
+
+  step "守卫与服务"
   install_guard
   services
+
+  trap - ERR
   do_status
   echo
-  [ "$FRESH" = 1 ] && echo "新住处：在飞书里私聊机器人一句话，第一个私聊的人会被登记为主人。"
-  echo "同一个飞书应用只能有一个长连接：别的机器上的 Thursday 要先停掉。"
+  if [ "$FRESH" = 1 ]; then
+    echo "最后一步：在飞书里私聊机器人一句话，第一个私聊的人会被登记为主人。"
+  fi
+  echo "提醒：同一个飞书应用只能有一个长连接，别的机器上的 Thursday 要先停掉。"
 }
 
 # ---------- 其他操作 ----------
@@ -376,6 +460,7 @@ do_model() {
   old=$(current_model)
   KEY_CHANGED=0
   pick_model "$old" || return 0
+  if save_picked_key; then KEY_CHANGED=1; fi
   if [ "$PICKED" = "$old" ] && [ "$KEY_CHANGED" = 0 ]; then echo "没有变化。"; return 0; fi
   write_model "$PICKED"
   as_user "'$T' build" >/dev/null
@@ -544,7 +629,7 @@ while true; do
    0) 退出
 EOF
   case "$(ask "选一个" 1)" in
-    1) do_deploy; pause ;;
+    1) bash "$SELF" deploy || true; pause ;;
     2) do_status; pause ;;
     3) do_model; pause ;;
     4) do_keys; pause ;;
