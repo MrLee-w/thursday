@@ -222,13 +222,23 @@ first_run_questions() {
   fi
 }
 
+venv_ok() { python3 -c 'import ensurepip' >/dev/null 2>&1; }
+
+install_deps() {
+  say "系统依赖"
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  local pyver
+  pyver=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)
+  # Debian/Ubuntu 要装带版本号的包，光装 python3-venv 经常没有 ensurepip
+  apt-get install -y -qq git tmux cron python3 python3-venv python3-pip rsync curl ca-certificates e2fsprogs \
+    ${pyver:+python${pyver}-venv} >/dev/null
+}
+
 system_setup() {
   if ! command -v tmux >/dev/null || ! command -v git >/dev/null || ! command -v crontab >/dev/null \
-     || ! command -v rsync >/dev/null || ! python3 -m venv -h >/dev/null 2>&1; then
-    say "系统依赖"
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq git tmux cron python3 python3-venv python3-pip rsync curl ca-certificates e2fsprogs >/dev/null
+     || ! command -v rsync >/dev/null || ! venv_ok; then
+    install_deps
   fi
   systemctl enable --now cron >/dev/null 2>&1 || true
   timedatectl set-timezone "$TIMEZONE" 2>/dev/null || true
@@ -290,7 +300,19 @@ ensure_secrets() {
 
 runtime() {
   say "运行环境（Python 依赖、opencode、必读页、冒烟测试）"
-  as_user "'$BEING/body/bootstrap.sh'"
+  if ! venv_ok; then
+    install_deps
+  fi
+  # 上次失败可能留下半截 .venv
+  if [ -d "$BEING/.venv" ] && [ ! -x "$BEING/.venv/bin/python" ]; then
+    rm -rf "$BEING/.venv"
+  fi
+  if ! as_user "'$BEING/body/bootstrap.sh'"; then
+    warn "bootstrap 失败，补装 python-venv 后重试一次"
+    install_deps
+    rm -rf "$BEING/.venv"
+    as_user "'$BEING/body/bootstrap.sh'"
+  fi
   if [ -d "$BEING/.git" ]; then
     as_user "cd '$BEING' && { git config user.name >/dev/null || git config user.name Thursday; } && { git config user.email >/dev/null || git config user.email thursday@localhost; }"
   else

@@ -5,7 +5,13 @@ set -e
 BEING=$(cd "$(dirname "$0")/.." && pwd)
 cd "$BEING"
 for c in python3 tmux git crontab; do command -v $c >/dev/null || { echo "缺 $c"; exit 1; }; done
-[ -x .venv/bin/python ] || python3 -m venv .venv
+if [ ! -x .venv/bin/python ]; then
+  if ! python3 -c "import ensurepip" 2>/dev/null; then
+    echo "缺 ensurepip：Debian/Ubuntu 请 apt install python3-venv python$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")-venv"
+    exit 1
+  fi
+  python3 -m venv .venv
+fi
 .venv/bin/pip install -q --upgrade pip
 .venv/bin/pip install -q -r body/requirements.txt
 if ! command -v opencode >/dev/null && [ ! -x "$HOME/.opencode/bin/opencode" ] && [ ! -x .tools/node_modules/.bin/opencode ]; then
