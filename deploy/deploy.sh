@@ -10,6 +10,8 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || exec sudo -E bash "$0" "$@"
 
 SELF=$(readlink -f "$0")
+case "${LC_ALL:-${LANG:-}}" in *UTF-8*|*utf8*) ;; *) export LC_ALL=C.UTF-8 ;; esac
+DEPLOY_LOG=/var/log/thursday-deploy.log
 OPS_CONF=/etc/thursday-ops.conf
 REPO_URL=git@github.com:MrLee-w/thursday.git
 BRANCH=main
@@ -45,6 +47,75 @@ ask_secret_required() {
 confirm() { local v; read -rp "$1 [y/N]: " v; [[ "$v" =~ ^[Yy] ]]; }
 pause() { read -rp "回车返回菜单…" _ || true; }
 
+fmt_secs() {
+  if [ "$1" -lt 60 ]; then echo "${1} 秒"; else echo "$(($1 / 60)) 分 $(($1 % 60)) 秒"; fi
+}
+
+kill_tree() {
+  local c
+  for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done
+  kill "$1" 2>/dev/null || true
+}
+
+SPIN=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+RUN_LOG=""
+
+# 跑一个要等的命令：输出进日志（${DEPLOY_LOG}），屏幕上转圈计时，并显示它最近在做什么。
+# 命令输出里以 "==> " 开头的行算子阶段，每完成一个打一行。失败时打印日志最后几行。
+# -q：成功失败都不打印结论，交给调用方（输出在 ${RUN_LOG}）。
+# 传进来的应是单条命令或 && 串起来的命令：在 if 里调用时 set -e 不生效。
+wait_run() {
+  local quiet=0
+  if [ "$1" = -q ]; then quiet=1; shift; fi
+  local msg="$1"; shift
+  [ -n "$RUN_LOG" ] && rm -f "$RUN_LOG"
+  RUN_LOG=$(mktemp /tmp/thursday-run.XXXXXX)
+  local start=$SECONDS stage_t=$SECONDS rc=0 i=0 pid stage="" line detail cols avail
+  ( trap - ERR INT; "$@" ) >"$RUN_LOG" 2>&1 </dev/null &
+  pid=$!
+  trap 'kill_tree '"$pid"'; echo; warn "已中断。"; exit 130' INT
+  if [ -t 1 ]; then
+    cols=$(tput cols 2>/dev/null || echo 80)
+    while kill -0 "$pid" 2>/dev/null; do
+      line=$(tr '\r' '\n' < "$RUN_LOG" 2>/dev/null | grep '^==> ' | tail -n 1 || true)
+      line=${line#==> }
+      if [ -n "$line" ] && [ "$line" != "$stage" ]; then
+        [ -n "$stage" ] && printf '\r\033[K  \033[32m✓\033[0m %s（%s）\n' "$stage" "$(fmt_secs $((SECONDS - stage_t)))"
+        stage=$line; stage_t=$SECONDS
+      fi
+      detail=""
+      if [ -z "$stage" ]; then
+        detail=$(tail -c 400 "$RUN_LOG" 2>/dev/null | tr '\r' '\n' | grep -v '^[[:space:]]*$' | tail -n 1 || true)
+        avail=$((cols - 2 * ${#msg} - 22))
+        [[ "$detail" == *[![:ascii:]]* ]] && avail=$((avail / 2))
+        if [ "$avail" -lt 8 ]; then detail=""; elif [ "${#detail}" -gt "$avail" ]; then detail="${detail:0:$avail}…"; fi
+      fi
+      printf '\r\033[K  %s %s%s  \033[2m%s%s\033[0m' "${SPIN[$((i % 10))]}" "$msg" "${stage:+ · $stage}" \
+        "$(fmt_secs $((SECONDS - start)))" "${detail:+  $detail}"
+      i=$((i + 1))
+      sleep 0.2
+    done
+    printf '\r\033[K'
+  elif [ "$quiet" = 0 ]; then
+    echo "  … $msg"
+  fi
+  wait "$pid" || rc=$?
+  trap - INT
+  { printf '\n=== %s  %s（退出码 %s）===\n' "$(date '+%F %T')" "$msg" "$rc"; cat "$RUN_LOG"; } >> "$DEPLOY_LOG" 2>/dev/null || true
+  [ "$quiet" = 1 ] && return "$rc"
+  local took
+  took=$(fmt_secs $((SECONDS - start)))
+  if [ "$rc" = 0 ]; then
+    [ -n "$stage" ] && printf '  \033[32m✓\033[0m %s（%s）\n' "$stage" "$(fmt_secs $((SECONDS - stage_t)))"
+    ok "${msg}（用时 ${took}）"
+    return 0
+  fi
+  warn "✗ ${msg}：没成功（用时 ${took}）。最后的输出："
+  tail -n 25 "$RUN_LOG" | sed 's/^/    /' >&2
+  warn "  完整日志：$DEPLOY_LOG"
+  return "$rc"
+}
+
 STEP=""
 STEP_N=0
 STEP_TOTAL=0
@@ -55,7 +126,7 @@ step() {
 }
 on_error() {
   warn ""
-  warn "✗ 在「${STEP:-未知步骤}」这一步出错了（上面是报错原文）。"
+  warn "✗ 在「${STEP:-未知步骤}」这一步出错了（原因见上面）。"
   warn "  修好后重新运行脚本，选「部署 / 更新」即可；每一步都可以重复跑。"
 }
 
@@ -134,8 +205,7 @@ PY"
 }
 
 restart_brain() {
-  echo "重启主脑（续接原会话）…"
-  as_user "'$T' brain stop >/dev/null; systemctl --user restart thursday-brain"
+  wait_run "重启主脑（续接原会话）" as_user "'$T' brain stop >/dev/null; systemctl --user restart thursday-brain && sleep 2"
   as_user "'$T' brain status" || true
 }
 
@@ -190,14 +260,15 @@ save_picked_key() {
 venv_ok() { python3 -c 'import ensurepip' >/dev/null 2>&1; }
 
 install_deps() {
-  echo "安装系统依赖（可能要一两分钟）…"
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
+  # needrestart 装完包会弹框问重启哪些服务，看不见又没人按就会一直卡住
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a NEEDRESTART_SUSPEND=1
+  dpkg --configure -a >/dev/null 2>&1 || true
+  wait_run "更新软件源" apt-get update
   local pyver
   pyver=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)
   # Debian/Ubuntu 要装带版本号的 venv 包，光装 python3-venv 经常没有 ensurepip
-  apt-get install -y -qq git tmux cron python3 python3-venv python3-pip rsync curl ca-certificates e2fsprogs openssh-client \
-    ${pyver:+python${pyver}-venv} >/dev/null
+  wait_run "安装系统依赖（通常 1~2 分钟）" apt-get install -y git tmux cron python3 python3-venv python3-pip rsync curl \
+    ca-certificates e2fsprogs openssh-client ${pyver:+python${pyver}-venv}
 }
 
 system_setup() {
@@ -238,7 +309,9 @@ ensure_ssh_key() {
 
 # 真正用 git 访问一次仓库来判断（ssh -T git@github.com 认证成功也会返回 1，不能拿它的退出码判断）
 repo_reachable() {
-  GIT_ERR=$(git_root ls-remote "$REPO_URL" HEAD 2>&1 >/dev/null) && return 0
+  GIT_ERR=""
+  wait_run -q "检查能否访问 $REPO_URL" git_root ls-remote "$REPO_URL" HEAD && return 0
+  GIT_ERR=$(cat "$RUN_LOG")
   return 1
 }
 
@@ -269,7 +342,6 @@ ensure_git_access() {
   while true; do
     read -rp "加好后直接回车检查（q 退出）: " a
     [ "$a" = q ] && exit 1
-    echo "检查中…"
     if repo_reachable; then
       ok "连上了"
       return 0
@@ -320,7 +392,7 @@ update_code() {
   install -d -o "$RUN_USER" -g "$(id -gn "$RUN_USER")" "$REPO"
   if [ -d "$REPO/.git" ]; then
     git_root -C "$REPO" remote set-url origin "$REPO_URL"
-    git_root -C "$REPO" fetch -q origin "$BRANCH"
+    wait_run "拉取最新代码" git_root -C "$REPO" fetch --progress origin "$BRANCH"
     git_root -C "$REPO" checkout -q "$BRANCH"
     git_root -C "$REPO" merge -q --ff-only "origin/$BRANCH"
   elif [ -n "$(ls -A "$REPO")" ]; then
@@ -328,10 +400,10 @@ update_code() {
     chown -R "$RUN_USER:" "$REPO"
     git_root -C "$REPO" init -q
     git_root -C "$REPO" remote add origin "$REPO_URL"
-    git_root -C "$REPO" fetch -q origin "$BRANCH"
+    wait_run "拉取代码" git_root -C "$REPO" fetch --progress origin "$BRANCH"
     git_root -C "$REPO" checkout -q -f -B "$BRANCH" "origin/$BRANCH"
   else
-    git_root clone -q -b "$BRANCH" "$REPO_URL" "$REPO"
+    wait_run "克隆代码" git_root clone --progress -b "$BRANCH" "$REPO_URL" "$REPO"
   fi
   chown -R "$RUN_USER:" "$REPO"
   ok "$(git_root -C "$REPO" log -1 --format='代码版本：%h %s（%cr）')"
@@ -357,21 +429,20 @@ seed_home() {
 
 runtime() {
   venv_ok || install_deps
-  # 上次失败可能留下半截 .venv
-  if [ -d "$BEING/.venv" ] && [ ! -x "$BEING/.venv/bin/python" ]; then rm -rf "$BEING/.venv"; fi
-  echo "装 Python 依赖和 opencode、生成必读页、跑冒烟测试（第一次要几分钟）…"
-  if ! as_user "'$BEING/body/bootstrap.sh'"; then
-    warn "第一次没成功，补装依赖后重试一次…"
+  # 上次失败可能留下半截 .venv（有 python 没 pip）
+  if [ -d "$BEING/.venv" ] && [ ! -x "$BEING/.venv/bin/pip" ]; then rm -rf "$BEING/.venv"; fi
+  local what="安装运行环境（第一次要几分钟，之后很快）"
+  if ! wait_run "$what" as_user "'$BEING/body/bootstrap.sh'"; then
+    warn "补装系统依赖后重试一次…"
     install_deps
     rm -rf "$BEING/.venv"
-    as_user "'$BEING/body/bootstrap.sh'"
+    wait_run "$what" as_user "'$BEING/body/bootstrap.sh'"
   fi
   if [ -d "$BEING/.git" ]; then
     as_user "cd '$BEING' && { git config user.name >/dev/null || git config user.name Thursday; } && { git config user.email >/dev/null || git config user.email thursday@localhost; }"
   else
     as_user "'$T' init" >/dev/null
   fi
-  ok "运行环境就绪"
 }
 
 install_guard() {
@@ -381,20 +452,19 @@ install_guard() {
 }
 
 services() {
-  as_user "'$T' systemd install" >/dev/null
-  as_user "'$T' cron install" >/dev/null
-  as_user "systemctl --user restart thursday-feishu"
-  if [ "$NEED_RESTART" = 1 ]; then restart_brain >/dev/null; fi
+  local brain=":"
+  [ "$NEED_RESTART" = 1 ] && brain="'$T' brain stop >/dev/null; systemctl --user restart thursday-brain"
+  wait_run "启动主脑、飞书守护进程和生物钟" as_user \
+    "'$T' systemd install && '$T' cron install && systemctl --user restart thursday-feishu && { $brain; } && sleep 3"
   commit_home deploy
-  sleep 3
-  /usr/local/sbin/thursday-guard >> /var/log/thursday-guard.log 2>&1 || true
-  ok "主脑、飞书守护进程、生物钟都已启动"
+  wait_run -q "守卫首次巡检" sh -c '/usr/local/sbin/thursday-guard >> /var/log/thursday-guard.log 2>&1' || true
 }
 
 do_deploy() {
   set -E
   trap on_error ERR
   NEED_RESTART=0
+  local t0=$SECONDS
   STEP_N=0
   STEP_TOTAL=7
   say "部署 / 更新"
@@ -429,6 +499,8 @@ do_deploy() {
   services
 
   trap - ERR
+  echo
+  ok "部署完成，总用时 $(fmt_secs $((SECONDS - t0)))"
   do_status
   echo
   if [ "$FRESH" = 1 ]; then
@@ -540,11 +612,13 @@ do_logs() {
   echo "  2) 守卫巡检"
   echo "  3) 生物钟"
   echo "  4) 今天的流水"
+  echo "  5) 部署过程（装依赖、拉代码等的完整输出）"
   case "$(ask "选一个" 1)" in
     1) as_user "journalctl --user -u thursday-feishu -n 50 -f" || true ;;
     2) tail -n 40 /var/log/thursday-guard.log 2>/dev/null || echo "还没有守卫日志" ;;
     3) tail -n 40 "$BEING/state/cron.log" 2>/dev/null || echo "还没有生物钟日志" ;;
     4) cat "$BEING/ledger/$(date +%F).md" 2>/dev/null || echo "今天还没有流水" ;;
+    5) tail -n 80 "$DEPLOY_LOG" 2>/dev/null || echo "还没有部署日志" ;;
   esac
 }
 
@@ -567,7 +641,7 @@ do_upgrade() {
   confirm "确定覆盖" || return 0
   commit_home "升级身体前"
   as_user "rsync -a --delete --exclude __pycache__ '$REPO/seed/being/body/' '$BEING/body/' && chmod +x '$T'"
-  if as_user "'$T' check"; then
+  if wait_run "冒烟测试新身体" as_user "'$T' check"; then
     as_user "'$T' build" >/dev/null
     commit_home "升级身体"
     as_user "systemctl --user restart thursday-feishu"
@@ -583,7 +657,7 @@ do_stop() {
   say "停止（搬到别的机器前用）"
   echo "会导出主会话、卸掉生物钟、停掉并禁用主脑和飞书守护进程，再提交住处。"
   confirm "确定停止" || return 0
-  as_user "'$T' down" || true
+  wait_run "导出主会话、卸生物钟、停服务" as_user "'$T' down" || true
   as_user "systemctl --user disable --now thursday-brain thursday-feishu" >/dev/null 2>&1 || true
   echo "已停止。要在这台机器上恢复，选「部署 / 更新」。"
 }
