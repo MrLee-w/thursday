@@ -1,6 +1,6 @@
 # Thursday
 
-一个替李伟跟进个人事务的 being。名字取自 2026-12-10（星期四）：「我叫 Thursday，因为我是在一个星期四被起名的。」
+一个个人助理 being。名字取自 2026-12-10（星期四）：「我叫 Thursday，因为我是在一个星期四被起名的。」
 
 按《养一个 being：搭建指南》和 [docs/BEING_PRODUCT_PLAN.md](docs/BEING_PRODUCT_PLAN.md) 实现。
 
