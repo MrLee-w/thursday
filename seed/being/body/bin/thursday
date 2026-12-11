@@ -3,7 +3,7 @@
 SELF="$0"
 while [ -h "$SELF" ]; do SELF=$(readlink "$SELF"); done
 BEING=$(cd "$(dirname "$SELF")/../.." && pwd)
-export PATH="$BEING/body/bin:$BEING/.tools/node_modules/.bin:$HOME/.opencode/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH="$BEING/body/bin:$HOME/.opencode/bin:$BEING/.tools/node_modules/.bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 PY="$BEING/.venv/bin/python"
 [ -x "$PY" ] || PY="$BEING/../.venv/bin/python"
 [ -x "$PY" ] || PY=python3

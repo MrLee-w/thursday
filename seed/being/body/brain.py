@@ -27,8 +27,8 @@ TMUX = "thursday"
 
 def _opencode_bin() -> str:
     tools = ".tools/node_modules/.bin/opencode"
-    for c in (os.environ.get("OPENCODE_BIN"), cfg("engine").get("bin"), str(HOME / tools), str(HOME.parent / tools),
-              str(Path.home() / ".opencode/bin/opencode")):
+    for c in (os.environ.get("OPENCODE_BIN"), cfg("engine").get("bin"), str(Path.home() / ".opencode/bin/opencode"),
+              str(HOME / tools), str(HOME.parent / tools)):
         if c and Path(c).exists():
             return c
     return shutil.which("opencode") or "opencode"
@@ -164,7 +164,8 @@ def start() -> str:
     path = f"{BODY / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
     env = env_file()
     source = f"set -a; . {shlex.quote(str(env))}; set +a; " if env else ""
-    inner = f"{source}cd {shlex.quote(str(HOME))} && exec {' '.join(shlex.quote(c) for c in command())}"
+    # 引擎版本由 bootstrap 固定，不让它自己升级
+    inner = f"{source}export OPENCODE_DISABLE_AUTOUPDATE=1; cd {shlex.quote(str(HOME))} && exec {' '.join(shlex.quote(c) for c in command())}"
     guard = ["-e", f"OPENCODE_CONFIG_DIR={GUARD_DIR}"] if GUARD_DIR.is_dir() else []
     _tmux("new-session", "-d", "-s", TMUX, "-x", "200", "-y", "50", "-e", f"PATH={path}",
           "-e", f"THURSDAY_HOME={HOME}", "-e", "TERM=xterm-256color", *guard, "sh", "-c", inner, check=True)
