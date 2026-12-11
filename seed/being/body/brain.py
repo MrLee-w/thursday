@@ -81,7 +81,23 @@ def _tmux(*args: str, check: bool = False) -> subprocess.CompletedProcess:
 
 
 def alive() -> bool:
-    return _tmux("has-session", "-t", TMUX).returncode == 0
+    r = _tmux("display-message", "-p", "-t", TMUX, "#{pane_dead}")
+    return r.returncode == 0 and r.stdout.strip() != "1"
+
+
+CRASH = "brain.crash.txt"
+
+
+def _reap_dead() -> str:
+    """会话还在但引擎已经退出（remain-on-exit 留着屏幕）：存下最后的屏幕再收掉。"""
+    r = _tmux("display-message", "-p", "-t", TMUX, "#{pane_dead}")
+    if r.returncode != 0 or r.stdout.strip() != "1":
+        return ""
+    screen = _tmux("capture-pane", "-p", "-t", TMUX, "-S", "-60").stdout.rstrip()
+    _tmux("kill-session", "-t", TMUX)
+    state(CRASH).write_text(screen + "\n", encoding="utf-8")
+    ledger("主脑引擎退出了，最后的屏幕存在 state/" + CRASH)
+    return screen
 
 
 # ---- 主会话号：sessions/brain.json，进住处仓库 ----
@@ -160,6 +176,7 @@ def command() -> list[str]:
 def start() -> str:
     if alive():
         return "主脑已经在 tmux 会话 thursday 里"
+    _reap_dead()
     print(import_session_if_missing())
     path = f"{BODY / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
     env = env_file()
@@ -168,14 +185,19 @@ def start() -> str:
     inner = f"{source}export OPENCODE_DISABLE_AUTOUPDATE=1; cd {shlex.quote(str(HOME))} && exec {' '.join(shlex.quote(c) for c in command())}"
     guard = ["-e", f"OPENCODE_CONFIG_DIR={GUARD_DIR}"] if GUARD_DIR.is_dir() else []
     _tmux("new-session", "-d", "-s", TMUX, "-x", "200", "-y", "50", "-e", f"PATH={path}",
-          "-e", f"THURSDAY_HOME={HOME}", "-e", "TERM=xterm-256color", *guard, "sh", "-c", inner, check=True)
+          "-e", f"THURSDAY_HOME={HOME}", "-e", "TERM=xterm-256color", *guard, "sh", "-c", inner,
+          ";", "set-option", "-t", TMUX, "remain-on-exit", "on", check=True)
     ledger("主脑在 tmux 里启动：" + " ".join(command()[1:]))
     time.sleep(float(cfg("engine").get("boot_seconds", 8)))
-    return "主脑已启动（tmux attach -t thursday 可以进去看）" if alive() else "主脑启动后立刻退出了，tmux 里运行一遍启动命令看报错"
+    if alive():
+        return "主脑已启动（tmux attach -t thursday 可以进去看）"
+    tail = "\n".join(l for l in _reap_dead().splitlines() if l.strip())[-1500:]
+    return f"主脑启动后立刻退出了。引擎最后的屏幕（也存在 state/{CRASH}）：\n{tail or '（空）'}"
 
 
 def stop() -> str:
     if not alive():
+        _reap_dead()
         return "主脑没在跑"
     _tmux("kill-session", "-t", TMUX)
     ledger("主脑停止")

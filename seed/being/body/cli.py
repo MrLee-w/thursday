@@ -342,6 +342,8 @@ def cmd_cron(a) -> None:
 def cmd_brain(a) -> None:
     if a.action == "start":
         print(brain.start())
+        if not brain.alive():
+            sys.exit(1)
     elif a.action == "stop":
         print(brain.stop())
     elif a.action == "screen":
@@ -351,6 +353,8 @@ def cmd_brain(a) -> None:
     else:
         print(f"主脑：{'在跑' if brain.alive() else '没在跑'}；主会话 {brain.main_session() or '没记下'}")
         print("进去看：tmux attach -t thursday（出来按 Ctrl-b 再按 d，别按 Ctrl-c）")
+        if not brain.alive():
+            sys.exit(1)
 
 
 def cmd_feishu(a) -> None:
@@ -411,7 +415,8 @@ def cmd_systemd(a) -> None:
         for name, text in UNITS.items():
             (unit_dir / f"{name}.service").write_text(text.format(exe=BODY / "bin" / "thursday"), encoding="utf-8")
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-        subprocess.run(["systemctl", "--user", "enable", "--now", *UNITS], check=True)
+        if subprocess.run(["systemctl", "--user", "enable", "--now", *UNITS]).returncode != 0:
+            print("有服务没起来（多半是主脑引擎一启动就退出），看 thursday brain start 的输出")
         being["hosting"] = "systemd"
     else:
         subprocess.run(["systemctl", "--user", "disable", "--now", *UNITS], capture_output=True)

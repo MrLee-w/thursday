@@ -84,11 +84,16 @@ def check_history(being: str, problems: list[str]) -> None:
     mirror = LIB / "mirror.git"
     if not mirror.exists():
         subprocess.run(["git", "init", "-q", "--bare", str(mirror)], check=True)
-    r = subprocess.run(["git", "-c", "safe.directory=*", "-C", str(mirror), "fetch", "-q", being, "refs/heads/*:refs/heads/*"],
-                       capture_output=True, text=True)
+    # 住处归运行用户：让 upload-pack 以它的身份读，老版本 git（如 Ubuntu 22.04 的 2.34）不认命令行里的 safe.directory
+    owner = pwd.getpwuid(os.stat(being).st_uid).pw_name
+    r = subprocess.run(["git", "-C", str(mirror), "fetch", "-q", f"--upload-pack=runuser -u {owner} -- git-upload-pack",
+                        being, "refs/heads/*:refs/heads/*"], capture_output=True, text=True)
     if r.returncode != 0:
         why = (r.stderr.strip().splitlines() or ["未知原因"])[-1]
-        problems.append(f"住处 git 历史被改写或删除了，root 镜像拒绝跟进（{why}）。旧历史还在 {mirror}")
+        if "rejected" in r.stderr or "non-fast-forward" in r.stderr:
+            problems.append(f"住处 git 历史被改写或删除了，root 镜像拒绝跟进（{why}）。旧历史还在 {mirror}")
+        else:
+            problems.append(f"住处 git 历史没能同步到 root 镜像（{why}）")
 
 
 def check_owner(being: str, problems: list[str]) -> str:

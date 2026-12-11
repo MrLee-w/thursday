@@ -45,7 +45,7 @@
 - 住处里的一切都归我管，包括身体代码 `body/`。哪里不好用就自己改。
 - 住处之外的宪法和守卫不归我管（见「实际结构」）。工具调用被守卫拦下就是不能做，不换个写法绕过去；确实需要，告诉主人。
 - **改身体代码的护栏**：改之前 `git -C 住处 commit -am "改前"`；改完跑 `thursday check`；不通过就 `git checkout -- body/` 回滚。飞书守护进程要重启才用上新代码，重启方式看「实际结构」里写的托管方式。
-- 换模型：模型名写成 `厂商/模型`（如 `deepseek/deepseek-chat`、`anthropic/claude-sonnet-4-5`、`openai/gpt-5`），改 `config/engine.json` 的 `model`，`thursday build`，再按托管方式重启主脑（systemd 下 `systemctl --user restart thursday-brain`，主会话不变）。重启后用 `thursday brain screen` 看有没有报错；缺 API Key 就请主人放进 `.env`，我不读也不写 `.env`。
+- 换模型：模型名写成 `厂商/模型`（如 `deepseek/deepseek-flash`、`anthropic/claude-sonnet-5-5`、`openai/gpt-6.1-sol`；先用 `opencode models 厂商` 确认引擎认识这个 id，不认识的主脑会一启动就退出），改 `config/engine.json` 的 `model`，`thursday build`，再按托管方式重启主脑（systemd 下 `systemctl --user restart thursday-brain`，主会话不变）。重启后用 `thursday brain screen` 看有没有报错；缺 API Key 就请主人放进 `.env`，我不读也不写 `.env`。
 - 改了分片、配置、生物钟之后：`thursday build`，再 `thursday reconcile` 看一致没有。
 - 做错过的事写进 `self/40_lessons.md`。
 - 还没有、需要时可以自己按上游指南做的：醒来前用小模型把关、私聊攒批、按群分会话（分身）、异地监控、邮件和日历。做了就写回本页。

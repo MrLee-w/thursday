@@ -22,11 +22,13 @@ TIMEZONE=Asia/Shanghai
 # shellcheck disable=SC1090
 [ -f "$OPS_CONF" ] && . "$OPS_CONF"
 
+# 都是 opencode 固定版本（bootstrap.sh 里的 OPENCODE_VERSION）认识的 id；升级 opencode 时一起核对
 MODELS=(
-  "opencode/deepseek-v4.1-flash-free|免费 DeepSeek（OpenCode Zen 免费额度，不要 Key）"
-  "deepseek/deepseek-chat|DeepSeek 官方（付费，要 DEEPSEEK_API_KEY）"
-  "anthropic/claude-sonnet-4-5|Claude Sonnet（付费，要 ANTHROPIC_API_KEY）"
-  "openai/gpt-5|GPT（付费，要 OPENAI_API_KEY）"
+  "opencode/deepseek-v4.1-flash-free|DeepSeek V4.1 Flash 免费版（OpenCode Zen 免费额度，不要 Key）"
+  "deepseek/deepseek-flash|DeepSeek V4.1 Flash 1017（DeepSeek 官方，付费便宜，要 DEEPSEEK_API_KEY）"
+  "deepseek/deepseek-v4-pro|DeepSeek V4 Pro（DeepSeek 官方，付费更强，要 DEEPSEEK_API_KEY）"
+  "anthropic/claude-sonnet-5-5|Claude Sonnet 5.5（付费，要 ANTHROPIC_API_KEY）"
+  "openai/gpt-6.1-sol|GPT-6.1 Sol（付费，要 OPENAI_API_KEY）"
 )
 
 # ---------- 小工具 ----------
@@ -237,6 +239,11 @@ pick_model() {
   if [[ "$PICKED" != */* ]]; then
     warn "模型名要写成「厂商/模型」"; PICKED=""; return 1
   fi
+  if ! model_known "$PICKED"; then
+    warn "opencode 不认识 ${PICKED}。${PICKED%%/*} 下可用的有："
+    model_list "${PICKED%%/*}" | head -n 30 | sed 's/^/    /' >&2
+    PICKED=""; return 1
+  fi
   PICKED_KEY=$(key_var "$PICKED")
   if [ -n "$PICKED_KEY" ]; then
     if env_has "$PICKED_KEY" && ! confirm "$PICKED_KEY 已经配过，要换新的吗"; then
@@ -249,6 +256,39 @@ pick_model() {
   elif [ "${PICKED%%/*}" != opencode ]; then
     warn "不认识厂商「${PICKED%%/*}」，没法自动配 Key。可以在「密钥」菜单里按变量名手动加。"
   fi
+}
+
+OC_BIN='~/.opencode/bin/opencode'
+
+# 列出 opencode 认识的某个厂商的模型。列表和 Key 对不对无关，用占位 Key 即可，不碰真 Key。
+model_list() {
+  local kv
+  kv=$(key_var "$1/x")
+  as_user "cd /tmp && ${kv:+$kv=placeholder} $OC_BIN models '$1' 2>/dev/null" 2>/dev/null || true
+}
+
+# 0 认识；1 不认识；opencode 还没装就当认识（装好后部署会再核对一次）
+model_known() {
+  as_user "[ -x $OC_BIN ]" 2>/dev/null || return 0
+  model_list "${1%%/*}" | grep -qxF "$1"
+}
+
+# 装好引擎后核对当前模型；不认识就当场重选，免得主脑一启动就退出
+ensure_model() {
+  local cur
+  cur=$(current_model)
+  if [ -n "$cur" ] && model_known "$cur"; then
+    ok "模型 $cur 可用"
+    return 0
+  fi
+  warn "当前模型「${cur:-未设置}」opencode 不认识，主脑会一启动就退出。重新选一个："
+  until pick_model "$cur"; do :; done
+  save_picked_key || true
+  write_model "$PICKED"
+  as_user "'$T' build" >/dev/null
+  commit_home "换模型：${cur:-未设置} → $PICKED"
+  need_restart brain "换了模型"
+  ok "主模型：$PICKED"
 }
 
 save_picked_key() {
@@ -534,7 +574,7 @@ services() {
   unit_active thursday-feishu && was_feishu=1
   unit_active thursday-brain && was_brain=1
   # enable --now 只拉起没在跑的，不会重启正在跑的
-  wait_run "登记后台服务和生物钟" as_user "'$T' systemd install && '$T' cron install"
+  wait_run "登记后台服务和生物钟" as_user "'$T' systemd install && '$T' cron install && '$T' build"
   if [ "$was_feishu" = 1 ] && [ -n "$RESTART_FEISHU" ]; then
     wait_run "重启飞书守护进程（${RESTART_FEISHU}）" as_user "systemctl --user restart thursday-feishu"
   fi
@@ -545,11 +585,20 @@ services() {
     ok "服务一直在跑，这次没有需要重启的（会话不受影响）"
   fi
   sleep 2
-  local u bad=0
-  for u in thursday-brain thursday-feishu; do
-    unit_active "$u" || { warn "$u 没跑起来，可以在「更多」→「看日志」里看原因"; bad=1; }
-  done
-  [ "$bad" = 0 ] && ok "主脑、飞书守护进程、生物钟都在运行"
+  local bad=0
+  if ! as_user "'$T' brain status" >/dev/null 2>&1; then
+    bad=1
+    wait_run -q "再拉一次主脑" as_user "systemctl --user restart thursday-brain" || true
+    if ! as_user "'$T' brain status" >/dev/null 2>&1; then
+      warn "主脑没跑起来，opencode 一启动就退出了。它最后的屏幕："
+      tail -n 25 "$BEING/state/brain.crash.txt" 2>/dev/null | grep -v '^[[:space:]]*$' | sed 's/^/    /' >&2 || true
+      warn "  常见原因：模型 Key 不对或没配（菜单「换模型」）、模型名写错、网络连不上模型服务。"
+    else
+      bad=0
+    fi
+  fi
+  unit_active thursday-feishu || { warn "飞书守护进程没跑起来，可以在「更多」→「看日志」里看原因"; bad=1; }
+  if [ "$bad" = 0 ]; then ok "主脑、飞书守护进程、生物钟都在运行"; fi
   commit_home deploy
   wait_run -q "守卫巡检" sh -c '/usr/local/sbin/thursday-guard >> /var/log/thursday-guard.log 2>&1' || true
 }
@@ -592,6 +641,8 @@ do_deploy() {
 
   step "运行环境"
   runtime
+
+  ensure_model
 
   step "守卫与服务"
   install_guard
@@ -786,7 +837,7 @@ quick_status() {
     return
   fi
   local b=没在跑 f=没在跑
-  unit_active thursday-brain && b=运行中
+  as_user "'$T' brain status" >/dev/null 2>&1 && b=运行中
   unit_active thursday-feishu && f=运行中
   if [ "$b$f" = 运行中运行中 ]; then
     echo "  当前：主脑运行中，飞书运行中（模型 $(current_model)）"
