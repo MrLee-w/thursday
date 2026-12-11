@@ -14,6 +14,8 @@ mkdir -p "$ETC/opencode/plugins" "$LIB"
 install -m 644 "$SRC/constitution.md" "$ETC/constitution.md"
 install -m 644 "$SRC/opencode/plugins/thursday-guard.js" "$ETC/opencode/plugins/thursday-guard.js"
 printf 'RUN_USER=%s\nBEING=%s\n' "$RUN_USER" "$BEING" > "$ETC/guard.conf"
+# opencode 启动时要往配置目录写这个文件，目录锁死后写不进就直接退出；预先放好，它就不再写
+printf 'node_modules\npackage.json\npackage-lock.json\nbun.lock\n.gitignore' > "$ETC/opencode/.gitignore"
 chown -R root:root "$ETC" "$LIB"
 chmod 755 "$ETC" "$ETC/opencode" "$ETC/opencode/plugins" "$LIB"
 python3 - "$ETC" "$LIB" <<'EOF'

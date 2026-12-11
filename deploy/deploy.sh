@@ -211,9 +211,18 @@ import json; p='config/engine.json'; d=json.load(open(p)); d['model']='$1'; json
 PY"
 }
 
+show_brain_crash() {
+  warn "主脑没跑起来，opencode 一启动就退出了。它最后的屏幕（state/brain.crash.txt）："
+  grep -v '^[[:space:]]*$' "$BEING/state/brain.crash.txt" 2>/dev/null | tail -n 25 | sed 's/^/    /' >&2 || warn "    （没有留下屏幕）"
+  warn "  常见原因：模型 Key 不对或没配（菜单「换模型」）、模型名写错、网络连不上模型服务。把上面这段发给维护的人也能定位。"
+}
+
 restart_brain() {
-  wait_run "重启主脑（续接原会话）" as_user "'$T' brain stop >/dev/null; systemctl --user restart thursday-brain && sleep 2"
-  as_user "'$T' brain status" || true
+  if wait_run "重启主脑（续接原会话）" as_user "'$T' brain stop >/dev/null; systemctl --user restart thursday-brain"; then
+    as_user "'$T' brain status" || true
+  else
+    show_brain_crash
+  fi
 }
 
 commit_home() { as_user "cd '$BEING' && git add -A && git commit -qm '$1'" >/dev/null 2>&1 || true; }
@@ -579,7 +588,7 @@ services() {
     wait_run "重启飞书守护进程（${RESTART_FEISHU}）" as_user "systemctl --user restart thursday-feishu"
   fi
   if [ "$was_brain" = 1 ] && [ -n "$RESTART_BRAIN" ]; then
-    wait_run "重启主脑，续接原会话（${RESTART_BRAIN}）" as_user "'$T' brain stop >/dev/null; systemctl --user restart thursday-brain && sleep 2"
+    wait_run "重启主脑，续接原会话（${RESTART_BRAIN}）" as_user "'$T' brain stop >/dev/null; systemctl --user restart thursday-brain" || true
   fi
   if [ "$was_feishu$was_brain" = 11 ] && [ -z "$RESTART_FEISHU$RESTART_BRAIN" ]; then
     ok "服务一直在跑，这次没有需要重启的（会话不受影响）"
@@ -590,9 +599,7 @@ services() {
     bad=1
     wait_run -q "再拉一次主脑" as_user "systemctl --user restart thursday-brain" || true
     if ! as_user "'$T' brain status" >/dev/null 2>&1; then
-      warn "主脑没跑起来，opencode 一启动就退出了。它最后的屏幕："
-      tail -n 25 "$BEING/state/brain.crash.txt" 2>/dev/null | grep -v '^[[:space:]]*$' | sed 's/^/    /' >&2 || true
-      warn "  常见原因：模型 Key 不对或没配（菜单「换模型」）、模型名写错、网络连不上模型服务。"
+      show_brain_crash
     else
       bad=0
     fi
@@ -763,12 +770,15 @@ do_logs() {
   echo "  3) 生物钟"
   echo "  4) 今天的流水"
   echo "  5) 部署过程（装依赖、拉代码等的完整输出）"
+  echo "  6) 主脑为什么起不来（引擎最后的屏幕 + 服务日志）"
   case "$(ask "选一个" 1)" in
     1) as_user "journalctl --user -u thursday-feishu -n 50 -f" || true ;;
     2) tail -n 40 /var/log/thursday-guard.log 2>/dev/null || echo "还没有守卫日志" ;;
     3) tail -n 40 "$BEING/state/cron.log" 2>/dev/null || echo "还没有生物钟日志" ;;
     4) cat "$BEING/ledger/$(date +%F).md" 2>/dev/null || echo "今天还没有流水" ;;
     5) tail -n 80 "$DEPLOY_LOG" 2>/dev/null || echo "还没有部署日志" ;;
+    6) cat "$BEING/state/brain.crash.txt" 2>/dev/null || echo "没有留下引擎屏幕"
+       as_user "journalctl --user -u thursday-brain -n 30 --no-pager" || true ;;
   esac
 }
 
