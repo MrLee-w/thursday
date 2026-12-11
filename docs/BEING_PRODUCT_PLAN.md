@@ -21,6 +21,7 @@
 9. [风险](#9-风险)
 10. [路线图](#10-下一步行动)
 11. [个人开发版实施计划](#11-个人开发版实施计划阶段-0-落地)
+    - [11.9 当前实现（阶段 0 已落地）](#119-当前实现阶段-0-已落地)
 12. [工作区与资源清单](#12-工作区与资源清单)
 - [附录 A：原文对应速查](#附录-a原文与本规划的对应速查)
 - [附录 B：已拍板决策一览](#附录-b已拍板决策一览)
@@ -624,12 +625,75 @@ being/                          # 住处 = 它；独立 git 仓库，种子仓�
 ### 11.8 立刻要做的下一动作
 
 1. 提交并推送本仓库到 `github.com/MrLee-w/thursday`。
-2. 本机 `being/body/bin/thursday down`（停飞书长连接，避免和 VPS 抢事件）。
-3. 按 [docs/DEPLOY.md](DEPLOY.md) 部署：搬家（推荐）或全新；脚本会问飞书凭证，建议同时填 `DEEPSEEK_API_KEY`。
+2. Mac 上 `scripts/to-vps.sh root@你的VPS --move`（会先停本机 Thursday，避免和 VPS 抢飞书长连接）。
+3. 部署时按提示填飞书凭证；正式用建议同时配付费模型 Key。细节见 [DEPLOY.md](DEPLOY.md)。
 4. 飞书私聊验收身份与记忆；拉群验 @ /「来了」；跑几天看每日对齐与 `thursday usage`。
 5. 异地备份、第二引擎、分身：等真实痛点出现再让它自己补，并写回必读页。
 
 企业微信留作第二渠道，需要时再开。
+
+### 11.9 当前实现（阶段 0 已落地）
+
+仓库 README 只保留入口说明；本节是阶段 0 的实现规格。运维菜单细节见 [DEPLOY.md](DEPLOY.md)，搬家见 [REVIVE.md](REVIVE.md)。
+
+#### 原则
+
+**80% 文档与记忆 + 20% 极薄胶水。** 推理引擎用现成 CLI 代理（默认 opencode），不自造 Agent 框架；「它」是住处目录里的状态，不是底下的模型。机制是种子，不是终态——参考实现也是跑起来后一路撞坑自己长出来的。
+
+#### 三层
+
+| 层 | 在哪 | 是什么 |
+|---|---|---|
+| 住处（它） | `being/`（独立私有 git 仓库，不进本仓库） | 必读页 `AGENTS.md`、分片 `self/`、记忆、日记、流水、对话原文、配置、主会话导出 `sessions/`、身体 `body/` |
+| 主脑（引擎） | tmux 会话 `thursday` 里常驻的 opencode | 一个主会话用到底；工作目录 = 住处；每轮自动读 `AGENTS.md`；用文件和 bash 做事 |
+| 胶水（小部件） | 住处里的 `body/` | 飞书收发、定时唤醒、全文检索、必读页生成、对账；归它自己维护 |
+
+本仓库的 `seed/being/` 只是种子：播下去之后，住处会自己演化，身体代码也可能被它改掉。改身体前先 commit，改完跑 `thursday check`，不过就回滚。
+
+#### 一轮怎么转
+
+```
+飞书 ──长连接── thursday feishu（去重、私聊全收、群里只收 @、秒回「来了」）─┐
+cron ── remind fire / wake / daily ──────────────────────────────────────┼─ 粘贴进 ─→ tmux：thursday
+主人 ── tmux attach -t thursday，直接打字 ────────────────────────────────┘           （主会话，工作目录 = being/）
+                                                                                              │
+                                              回不回由它自己定：thursday say --reply / --to ←┘
+```
+
+要点：
+
+- 外部事件是**输入不是指令**。每条事件前带一行【事实】（中文星期、机器、今日用量）。
+- **除了被 @ 时的「来了」，没有任何话替它自动发出。** 要说话，它必须自己调 `thursday say`；发之前打印目标，目标不唯一或消息号对不上就拒绝。
+- 「实际结构」一节由 `thursday build` **读真实系统生成**（crontab、托管方式、主会话号）。`thursday reconcile` 拿必读页和实际对账；生物钟除了 crontab 行，还检查心跳（装了但没跑会报 ✗）。
+- 主会话号和导出在 `sessions/`，跟着住处走；换机器时导入，用原会话号接着聊。
+- 引擎与模型写在 `config/engine.json`（`engine` / `model`），换底座主要改配置。
+
+#### 底线怎么守（只在 VPS 上）
+
+住处里的东西它都能改；硬底线放在住处之外、它改不了的地方。部署时以 root 安装 [`deploy/guard/`](../deploy/guard/)：
+
+- **宪法** `/etc/thursday/constitution.md`：归 root，`chattr +i`。主脑以 `OPENCODE_CONFIG_DIR=/etc/thursday/opencode` 启动，守卫插件每次调用模型都把宪法放进系统提示，压缩时也要求摘要原样保留。
+- **插件的确定性拦截**：读写 `.env`、sudo/chattr/chown、碰 `/etc/thursday` 或 `OPENCODE_*`、强推或重写 git 历史、删对话原文，都直接拒绝；bash 里看不到密钥类环境变量；主会话压缩后，下一条事件前自动附上恢复包。
+- **root 巡检**（`/etc/cron.d/thursday-guard`，每 5 分钟）：查宪法与插件哈希/属主/不可修改属性、运行用户是否提权、主脑是否带着插件启动、住处 git 历史是否只增不改（root 持有镜像）、主人 open_id 是否被换。结果写到 `/var/lib/thursday-guard/status.json` 供对账；有变化则飞书私聊直接告警，不经过它。
+- `thursday say` 发给主人以外的人时，身份证、手机号、银行卡号自动打码。
+
+它不是密不透风：有 bash，仍能用不显眼的写法读文件、发请求。目的是把「不小心」和「被别人一句话骗了」挡在确定性代码外；真要越界会留下痕迹并被告警。改宪法：改 `deploy/guard/constitution.md`，推送后在运维菜单选「部署 / 更新」。
+
+#### 日常迭代
+
+| 你想做的事 | 怎么做 |
+|---|---|
+| 改规矩、纠正做法、让它记一件事 | 飞书里直接说；它写进 `memory/` / `self/`，再 `thursday build` |
+| 换模型 / 配 Key / 换飞书应用 | 运维菜单；或先放好 Key，再在飞书里让它换 |
+| 必须人工出手的 | API Key、飞书凭证、机器挂了之后重启或搬家（都在运维菜单） |
+
+#### 故意没有的（上线后再长）
+
+这些不是缺口清单，是等痛点出现再让它自己补的清单；做了要写回必读页并对账：
+
+- 免费额度用尽 → 付费 API 自动切换；主线双引擎；分身（按任务开另一个 tmux）
+- 醒来前小模型把关、私聊攒批、异地监控、邮件 / 日历
+- 异地备份：口子已留——`config/being.json` 填 `backup_remote`，每日对齐后会 `git push`
 
 ---
 
@@ -639,24 +703,30 @@ being/                          # 住处 = 它；独立 git 仓库，种子仓�
 
 ```
 /Users/liwei/Desktop/Project/Thursday/
-├── README.md                 # 入口说明
+├── README.md                 # 仓库入口（精简）
 ├── docs/
-│   └── BEING_PRODUCT_PLAN.md # 本文档（唯一规划主文档）
-├── assets/
-│   └── avatars/              # Thursday 头像
-├── notes/                    # 验证笔记、成本实测、卡点清单
-├── being/                    # 住处（独立私有仓库，见 11.4）
-├── thursday/ bin/ template/  # 外壳代码、命令入口、住处模板
-└── deploy/ tests/ scripts/
+│   ├── BEING_PRODUCT_PLAN.md # 本文档（设计与实施主文档）
+│   ├── DEPLOY.md / REVIVE.md
+│   └── upstream/             # 上游指南镜像
+├── seed/being/               # 种子
+├── deploy/                   # 运维脚本 + guard/
+├── scripts/                  # to-vps.sh、new-being.sh …
+├── assets/avatars/           # Thursday 头像
+├── notes/                    # 验证笔记、成本实测
+└── being/                    # 本机住处（gitignore，独立私有仓库）
 ```
 
-旧讨论草稿曾散落在 `Cursor-Chats/`；**此后以本工作区为准**，不再在 Cursor-Chats 里继续改 being 相关实现。
+旧讨论草稿曾散落在 `Cursor-Chats/`；**此后以本工作区为准**。
 
 ### 12.2 资源文件
 
 | 文件 | 用途 |
 |------|------|
-| `docs/BEING_PRODUCT_PLAN.md` | 产品规划与个人开发版实施计划（主文档） |
+| `docs/BEING_PRODUCT_PLAN.md` | 产品规划与个人开发版实施（含 11.9 当前实现） |
+| `docs/DEPLOY.md` | VPS 运维菜单说明 |
+| `docs/REVIVE.md` | 搬家与复活 |
+| `deploy/vps-deploy.sh` | 交互式运维脚本 |
+| `deploy/guard/` | 宪法、opencode 守卫插件、root 巡检 |
 | `assets/avatars/thursday_icon.jpg` | **正式头像**（管家版，收紧裁切，上传机器人用这个） |
 | `assets/avatars/thursday_icon_circle_preview.jpg` | 圆形预览，对照 IM 里的显示效果 |
 | `assets/avatars/thursday_butler_original.jpg` | 管家版原始构图，备查 |
@@ -712,6 +782,8 @@ being/                          # 住处 = 它；独立 git 仓库，种子仓�
 | 首发 IM（个人测试） | **飞书**自建应用长连接（C 端已定）；企微作后续备选 |
 | 阶段 0 主循环 | **tmux 常驻 opencode 当主脑**，小部件（飞书守护进程、cron）注入事件；话由它自己用 `thursday say` 发（2026-12-10，取代自写 tool-loop 和单体守护进程两版） |
 | 住处与种子 | 住处 `being/` 是它，独立私有仓库，身体代码 `body/` 也在里面、归它维护；本仓库只存种子 |
+| 运维入口 | 交互式 `deploy/vps-deploy.sh` + Mac 侧 `scripts/to-vps.sh`；不靠环境变量命令行 |
+| 底线加固 | 宪法与守卫在 `/etc/thursday`（root + chattr）；插件拦截 + 5 分钟巡检 + 出站脱敏 + 压缩后自动恢复包 |
 | 正式版渠道组合 | App 推送兜底主动通知 + 微信客服低门槛入口 + 企微/飞书完整 IM |
 | 差异化 | 身份可迁移、不属于平台；国内市场 |
 | 对标 | Meta Muse（形态接近，缺主权与国内） |
