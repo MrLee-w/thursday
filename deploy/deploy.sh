@@ -1,21 +1,20 @@
 #!/usr/bin/env bash
 # Thursday 运维脚本（Ubuntu / Debian VPS）。部署、更新、配置、查看都从这里进，不用直接动服务器上的文件：
 #
-#   sudo bash vps-deploy.sh           # 出菜单；直接回车 = 部署 / 更新
-#   sudo bash vps-deploy.sh status    # 也可以直接带动作：deploy model keys status say attach logs restart upgrade stop
+#   sudo bash deploy.sh           # 出菜单；直接回车 = 部署 / 更新
+#   sudo bash deploy.sh status    # 也可以直接带动作：deploy model keys status say attach logs restart upgrade stop
 #
-# 第一次运行会问代码仓库（私有仓库再问只读 token）、飞书凭据和模型；仓库信息记在 /etc/thursday-ops.conf（仅 root 可读）。
-# 每次更新后，这个脚本会用仓库里的最新版替换自己。
+# 第一次运行会问代码仓库，并引导你把本机 SSH 公钥加到 GitHub；飞书凭据和模型也会现场问。
+# 仓库信息记在 /etc/thursday-ops.conf（仅 root 可读）。每次更新后，这个脚本会用仓库里的最新版替换自己。
 set -euo pipefail
 [ "$(id -u)" = 0 ] || exec sudo -E bash "$0" "$@"
 
 SELF=$(readlink -f "$0")
 OPS_CONF=/etc/thursday-ops.conf
-REPO_URL=https://github.com/MrLee-w/thursday.git
+REPO_URL=git@github.com:MrLee-w/thursday.git
 BRANCH=main
 RUN_USER=thursday
 TIMEZONE=Asia/Shanghai
-GIT_TOKEN=""
 # shellcheck disable=SC1090
 [ -f "$OPS_CONF" ] && . "$OPS_CONF"
 
@@ -37,8 +36,62 @@ pause() { read -rp "回车返回菜单…" _ || true; }
 
 save_ops_conf() {
   umask 077
-  printf 'REPO_URL=%q\nBRANCH=%q\nRUN_USER=%q\nTIMEZONE=%q\nGIT_TOKEN=%q\n' \
-    "$REPO_URL" "$BRANCH" "$RUN_USER" "$TIMEZONE" "$GIT_TOKEN" > "$OPS_CONF"
+  printf 'REPO_URL=%q\nBRANCH=%q\nRUN_USER=%q\nTIMEZONE=%q\n' \
+    "$REPO_URL" "$BRANCH" "$RUN_USER" "$TIMEZONE" > "$OPS_CONF"
+}
+
+to_ssh_url() {
+  local u="$1"
+  if [[ "$u" =~ ^https://github.com/([^/]+)/([^/]+)(\.git)?/?$ ]]; then
+    echo "git@github.com:${BASH_REMATCH[1]}/${BASH_REMATCH[2]%.git}.git"
+  elif [[ "$u" =~ ^git@github.com: ]]; then
+    echo "$u"
+  else
+    echo "$u"
+  fi
+}
+
+ensure_ssh_key() {
+  local sshdir="$UHOME/.ssh" key="$UHOME/.ssh/id_ed25519"
+  mkdir -p "$sshdir"
+  chmod 700 "$sshdir"
+  chown "$RUN_USER:" "$sshdir"
+  if [ ! -f "$key" ]; then
+    say "为运行用户 ${RUN_USER} 生成 SSH 密钥"
+    sudo -u "$RUN_USER" -H ssh-keygen -t ed25519 -N "" -f "$key" -C "thursday@$(hostname -s)"
+  fi
+  chmod 600 "$key"
+  chmod 644 "$key.pub"
+  PUBKEY=$(cat "$key.pub")
+}
+
+git_ssh_ok() {
+  sudo -u "$RUN_USER" -H env HOME="$UHOME" \
+    ssh -i "$UHOME/.ssh/id_ed25519" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+    -T git@github.com 2>&1 | grep -qiE 'successfully authenticated|^Hi '
+}
+
+setup_git_access() {
+  ensure_ssh_key
+  say "把下面这行公钥加到 GitHub（私有仓库必须加，否则拉不下代码）"
+  echo
+  printf '\033[1m%s\033[0m\n' "$PUBKEY"
+  echo
+  echo "加到哪里（二选一）："
+  echo "  · 个人账号：https://github.com/settings/keys  →  New SSH key"
+  echo "  · 仅本仓库：仓库 Settings → Deploy keys → Add deploy key（只读即可）"
+  echo
+  read -rp "加好后回车继续…" _
+  if git_ssh_ok; then
+    echo "GitHub SSH 已通。"
+  else
+    warn "还连不上 GitHub。多半是公钥没加好，或这台机器访问不了 github.com。"
+    if confirm "再显示一次公钥并重试"; then
+      setup_git_access
+    else
+      warn "继续往下跑很可能会在拉代码时失败。"
+    fi
+  fi
 }
 
 user_vars() {
@@ -65,11 +118,9 @@ deployed() {
 }
 
 git_root() {
-  local auth=()
-  if [ -n "$GIT_TOKEN" ]; then
-    auth=(-c "http.extraHeader=Authorization: Basic $(printf 'x-access-token:%s' "$GIT_TOKEN" | base64 -w0)")
-  fi
-  git -c safe.directory='*' "${auth[@]}" "$@"
+  sudo -u "$RUN_USER" -H env HOME="$UHOME" \
+    GIT_SSH_COMMAND="ssh -i $UHOME/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+    git -c "safe.directory=*" "$@"
 }
 
 env_has() { [ -f "$ENVF" ] && grep -q "^$1=.\+" "$ENVF"; }
@@ -154,12 +205,21 @@ pick_model() {
 # ---------- 部署 / 更新 ----------
 
 first_run_questions() {
-  [ -f "$OPS_CONF" ] && return 0
-  say "第一次运行：代码仓库"
-  REPO_URL=$(ask "仓库地址" "$REPO_URL")
-  BRANCH=$(ask "分支" "$BRANCH")
-  GIT_TOKEN=$(ask_secret "私有仓库的只读 token（公开仓库直接回车）")
-  save_ops_conf
+  if [ ! -f "$OPS_CONF" ]; then
+    say "第一次运行：代码仓库"
+    REPO_URL=$(ask "仓库地址" "$REPO_URL")
+    BRANCH=$(ask "分支" "$BRANCH")
+    REPO_URL=$(to_ssh_url "$REPO_URL")
+    save_ops_conf
+  else
+    REPO_URL=$(to_ssh_url "$REPO_URL")
+  fi
+  if ! git_ssh_ok; then
+    setup_git_access
+  else
+    ensure_ssh_key
+    echo "GitHub SSH 已可用（用户 ${RUN_USER}）。"
+  fi
 }
 
 system_setup() {
@@ -180,11 +240,14 @@ system_setup() {
 
 update_code() {
   say "代码：${REPO}（${BRANCH}）"
+  mkdir -p "$REPO"
+  chown -R "$RUN_USER:" "$REPO"
   if [ -d "$REPO/.git" ]; then
+    git_root -C "$REPO" remote set-url origin "$REPO_URL" 2>/dev/null || true
     git_root -C "$REPO" fetch -q origin "$BRANCH"
     git_root -C "$REPO" checkout -q "$BRANCH"
     git_root -C "$REPO" merge -q --ff-only "origin/$BRANCH"
-  elif [ -d "$REPO" ]; then
+  elif [ -d "$REPO" ] && [ "$(ls -A "$REPO" 2>/dev/null)" ]; then
     # 先拷过来了住处（搬家）：就地接上仓库；being/ 在 .gitignore 里，不会被动到
     git_root -C "$REPO" init -q
     git_root -C "$REPO" remote add origin "$REPO_URL" 2>/dev/null || git_root -C "$REPO" remote set-url origin "$REPO_URL"
@@ -195,8 +258,8 @@ update_code() {
   fi
   chown -R "$RUN_USER:" "$REPO"
   git_root -C "$REPO" log -1 --format='当前版本：%h %s（%cr）'
-  local new="$REPO/deploy/vps-deploy.sh"
-  if [ "$SELF" != "$(readlink -f "$new")" ] && ! cmp -s "$new" "$SELF"; then
+  local new="$REPO/deploy/deploy.sh"
+  if [ -f "$new" ] && [ "$SELF" != "$(readlink -f "$new")" ] && ! cmp -s "$new" "$SELF"; then
     cp "$new" "$SELF" && chmod +x "$SELF" && echo "运维脚本本身也更新了，下次运行就是新版。"
   fi
 }
@@ -254,8 +317,8 @@ services() {
 
 do_deploy() {
   NEED_RESTART=0
-  first_run_questions
   system_setup
+  first_run_questions
   update_code
   seed_home
   ensure_secrets

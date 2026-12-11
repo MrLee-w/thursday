@@ -562,7 +562,7 @@
 Thursday/                       # 种子仓库（github.com/MrLee-w/thursday）
 ├── seed/being/                 # 种子：身份分片、配置、身体代码
 ├── scripts/new-being.sh        # 播种到 ./being
-├── deploy/vps-deploy.sh        # VPS 一键部署/更新（systemd 用户服务 + cron）
+├── deploy/deploy.sh        # VPS 一键部署/更新（systemd 用户服务 + cron）
 └── docs/ assets/ notes/
 
 being/                          # 住处 = 它；独立 git 仓库，种子仓库忽略它
@@ -598,7 +598,7 @@ being/                          # 住处 = 它；独立 git 仓库，种子仓�
 
 **节奏参考：** 第 1 周完成步骤 0 到 5；第 2 周完成 6 到 9；第 3 周完成 10 到 11 并开始 12；第 4 周完成 12 和 13，用十个问题做总验收。
 
-**进度（2026-12-10）：种子可上线。** 本机已跑通：tmux 主脑续接主会话、飞书守护进程、生物钟、自检与对账、`say` 主动发私聊、`down`/`up` 后原会话续上。部署脚本见 `deploy/vps-deploy.sh` 与 docs/DEPLOY.md（**尚未在真 VPS 上跑过第一遍**）。上线后在真实使用里验收：群聊 @ 与跟话、压缩后能否接着做、连续一周对账与成本（`opencode stats`）。异地备份与外部监控、双引擎自动切换、分身——按生长原则暂不预装，撞到痛点再补。
+**进度（2026-12-10）：种子可上线。** 本机已跑通：tmux 主脑续接主会话、飞书守护进程、生物钟、自检与对账、`say` 主动发私聊、`down`/`up` 后原会话续上。部署脚本见 `deploy/deploy.sh` 与 docs/DEPLOY.md（**尚未在真 VPS 上跑过第一遍**）。上线后在真实使用里验收：群聊 @ 与跟话、压缩后能否接着做、连续一周对账与成本（`opencode stats`）。异地备份与外部监控、双引擎自动切换、分身——按生长原则暂不预装，撞到痛点再补。
 
 ### 11.6 个人版的注意事项
 
@@ -725,7 +725,7 @@ cron ── remind fire / wake / daily ─────────────�
 | `docs/BEING_PRODUCT_PLAN.md` | 产品规划与个人开发版实施（含 11.9 当前实现） |
 | `docs/DEPLOY.md` | VPS 运维菜单说明 |
 | `docs/REVIVE.md` | 搬家与复活 |
-| `deploy/vps-deploy.sh` | 交互式运维脚本 |
+| `deploy/deploy.sh` | 交互式运维脚本 |
 | `deploy/guard/` | 宪法、opencode 守卫插件、root 巡检 |
 | `assets/avatars/thursday_icon.jpg` | **正式头像**（管家版，收紧裁切，上传机器人用这个） |
 | `assets/avatars/thursday_icon_circle_preview.jpg` | 圆形预览，对照 IM 里的显示效果 |
@@ -782,7 +782,7 @@ cron ── remind fire / wake / daily ─────────────�
 | 首发 IM（个人测试） | **飞书**自建应用长连接（C 端已定）；企微作后续备选 |
 | 阶段 0 主循环 | **tmux 常驻 opencode 当主脑**，小部件（飞书守护进程、cron）注入事件；话由它自己用 `thursday say` 发（2026-12-10，取代自写 tool-loop 和单体守护进程两版） |
 | 住处与种子 | 住处 `being/` 是它，独立私有仓库，身体代码 `body/` 也在里面、归它维护；本仓库只存种子 |
-| 运维入口 | 交互式 `deploy/vps-deploy.sh` + Mac 侧 `scripts/to-vps.sh`；不靠环境变量命令行 |
+| 运维入口 | 交互式 `deploy/deploy.sh` + Mac 侧 `scripts/to-vps.sh`；不靠环境变量命令行 |
 | 底线加固 | 宪法与守卫在 `/etc/thursday`（root + chattr）；插件拦截 + 5 分钟巡检 + 出站脱敏 + 压缩后自动恢复包 |
 | 正式版渠道组合 | App 推送兜底主动通知 + 微信客服低门槛入口 + 企微/飞书完整 IM |
 | 差异化 | 身份可迁移、不属于平台；国内市场 |

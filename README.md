@@ -43,7 +43,7 @@ being/body/bin/thursday feishu  # 飞书守护进程（另开终端）
 | 路径 | 说明 |
 |---|---|
 | `seed/being/` | 种子：分片、配置、身体代码 |
-| `deploy/vps-deploy.sh` | VPS 运维菜单 |
+| `deploy/deploy.sh` | VPS 运维菜单 |
 | `deploy/guard/` | 宪法与守卫（部署时装到 `/etc/thursday`） |
 | `scripts/to-vps.sh` | Mac → VPS（`--move` 搬家） |
 | `scripts/new-being.sh` | 本机播种 |

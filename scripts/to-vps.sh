@@ -9,22 +9,23 @@ cd "$(dirname "$0")/.."
 HOST=${1:?用法：scripts/to-vps.sh root@VPS地址 [--move | --move-from root@旧VPS]}
 MODE=${2:-}
 DEST=/home/thursday/thursday
+REMOTE_SCRIPT=/root/deploy.sh
 EXCLUDES=(--exclude state/ --exclude .venv/ --exclude .tools/ --exclude .env --exclude __pycache__)
 
-scp -q deploy/vps-deploy.sh "$HOST:/root/vps-deploy.sh"
-echo "运维脚本已传到 $HOST:/root/vps-deploy.sh"
+scp -q deploy/deploy.sh "$HOST:$REMOTE_SCRIPT"
+echo "运维脚本已传到 $HOST:$REMOTE_SCRIPT"
 
 if [ "$MODE" = --move-from ]; then
   OLD=${3:?要给旧 VPS 地址，如 root@旧VPS}
-  scp -q deploy/vps-deploy.sh "$OLD:/root/vps-deploy.sh"
-  ssh -t "$OLD" "bash /root/vps-deploy.sh stop"
+  scp -q deploy/deploy.sh "$OLD:$REMOTE_SCRIPT"
+  ssh -t "$OLD" "bash $REMOTE_SCRIPT stop"
   TMP=$(mktemp -d)
   trap 'rm -rf "$TMP"' EXIT
   rsync -a "${EXCLUDES[@]}" "$OLD:$DEST/being/" "$TMP/being/"
   ssh "$HOST" "mkdir -p $DEST"
   rsync -a "$TMP/being/" "$HOST:$DEST/being/"
   echo "住处已从 $OLD 搬到 $HOST（密钥没拷，部署时现场输入）。"
-  ssh -t "$HOST" "bash /root/vps-deploy.sh deploy"
+  ssh -t "$HOST" "bash $REMOTE_SCRIPT deploy"
   exit
 fi
 
@@ -35,7 +36,7 @@ if [ "$MODE" = --move ]; then
   ssh "$HOST" "mkdir -p $DEST"
   rsync -a "${EXCLUDES[@]}" being/ "$HOST:$DEST/being/"
   echo "住处已拷过去（密钥没拷，部署时现场输入）。"
-  exec ssh -t "$HOST" "bash /root/vps-deploy.sh deploy"
+  exec ssh -t "$HOST" "bash $REMOTE_SCRIPT deploy"
 fi
 
-exec ssh -t "$HOST" "bash /root/vps-deploy.sh"
+exec ssh -t "$HOST" "bash $REMOTE_SCRIPT"

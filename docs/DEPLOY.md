@@ -1,13 +1,13 @@
 # 部署与运维
 
-服务器上的所有操作都通过运维脚本 [`deploy/vps-deploy.sh`](../deploy/vps-deploy.sh) 完成：部署、更新、换模型、配密钥、看状态、看日志、重启、停止。不需要登录服务器改文件。
+服务器上的所有操作都通过运维脚本 [`deploy/deploy.sh`](../deploy/deploy.sh) 完成：部署、更新、换模型、配密钥、看状态、看日志、重启、停止。不需要登录服务器改文件。
 
 ## 前提
 
 - Ubuntu 22.04 / 24.04 或 Debian 12，能用 root 登录，能访问 GitHub、飞书和模型 API。
 - 代码已推到 GitHub（`being/` 和 `.env` 在 `.gitignore` 里，不会被推上去）。
 - 飞书 App ID 和 App Secret。模型 Key 可选：不填就用免费模型，以后在菜单里随时加。
-- 私有仓库要准备一个只读 token：GitHub fine-grained token，只授权这个仓库的 Contents: Read。
+- 私有仓库：部署时脚本会打印本机 SSH 公钥，你加到 GitHub（个人 SSH keys 或仓库 Deploy keys）即可。
 
 ## 第一次上线
 
@@ -24,12 +24,15 @@ scripts/to-vps.sh root@你的VPS           # 全新：在 VPS 上从种子播一
 3. 在 VPS 上运行部署。
 
 部署时脚本会问：
-- 仓库地址和分支（直接回车用默认值）；
-- 私有仓库 token（公开仓库直接回车）；
+- 仓库地址和分支（直接回车用默认值；`https://github.com/...` 会自动转成 SSH 地址）；
 - 飞书 App ID 和 App Secret；
 - 全新部署时，再选一个主模型。
 
-密钥输入不回显，写进 `being/.env`，权限 600。仓库信息记在 `/etc/thursday-ops.conf`，只有 root 能读。token 只在 root 执行 git 时临时使用，不会写进 being 能读到的 `.git/config`。
+第一次（或还连不上 GitHub 时）会生成运行用户的 SSH 密钥，**打印公钥**，引导你加到 GitHub：
+- 个人账号：https://github.com/settings/keys → New SSH key
+- 或仅本仓库：Settings → Deploy keys（只读即可）
+
+加好后回车，脚本会测一下 `git@github.com` 再继续。密钥输入不回显，写进 `being/.env`，权限 600。仓库信息记在 `/etc/thursday-ops.conf`，只有 root 能读。
 
 全新部署完成后，在飞书里私聊机器人一句话，第一个私聊的人会被登记为主人。
 
@@ -37,7 +40,7 @@ scripts/to-vps.sh root@你的VPS           # 全新：在 VPS 上从种子播一
 
 ```sh
 scripts/to-vps.sh root@你的VPS           # 在 Mac 上：同步最新运维脚本并打开菜单
-ssh -t root@你的VPS bash vps-deploy.sh   # 或者直接打开菜单
+ssh -t root@你的VPS bash deploy.sh   # 或者直接打开菜单
 ```
 
 | 菜单 | 做什么 |
@@ -53,7 +56,7 @@ ssh -t root@你的VPS bash vps-deploy.sh   # 或者直接打开菜单
 | 9 升级身体 | 用种子里的 `body/` 覆盖它自己的。覆盖前先提交住处，冒烟测试不过就自动回滚 |
 | 10 停止 | 搬家前用：导出会话、停服务并禁用开机自启、提交住处 |
 
-每一项也能直接带动作运行：`bash vps-deploy.sh status`。可用的动作有 `deploy`、`status`、`model`、`keys`、`say`、`attach`、`logs`、`restart`、`upgrade`、`stop`。
+每一项也能直接带动作运行：`bash deploy.sh status`。可用的动作有 `deploy`、`status`、`model`、`keys`、`say`、`attach`、`logs`、`restart`、`upgrade`、`stop`。
 
 自动配 Key 的厂商有 deepseek、anthropic、openai、openrouter、google、moonshotai、zhipuai。其他厂商在「密钥」菜单里按变量名手动加，然后在「换模型」里手动输入模型名。模型的具体名字以 opencode 支持的为准。
 
