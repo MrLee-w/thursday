@@ -1,0 +1,9 @@
+{
+  "owner_open_id": "",
+  "owner_chat_id": "",
+  "contacts": {},
+  "blocklist": [],
+  "ack_on_mention": "来了",
+  "followup_minutes": 10,
+  "followup_messages": 5
+}

@@ -5,12 +5,9 @@
 **/env
 **/secrets/
 
-# runtime / private being state (keep local or encrypt)
-being/memory/
-being/transcripts/
-being/diary/
-being/ledger/
-being/state/
+# 住处（being/）是独立的私有 git 仓库：记忆、原文、日记都在里面，不进外壳仓库
+/being/
+.tools/
 *.db
 *.sqlite
 

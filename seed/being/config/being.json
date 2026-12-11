@@ -1,0 +1,10 @@
+{
+  "name": "Thursday",
+  "owner_name": "李伟",
+  "timezone": "Asia/Shanghai",
+  "signature": "— Thursday",
+  "hosting": "manual",
+  "quiet_hours": ["23:00", "08:00"],
+  "cron": {"wake": "0 */2 * * *", "daily": "40 23 * * *"},
+  "backup_remote": ""
+}

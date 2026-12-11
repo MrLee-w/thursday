@@ -1,0 +1,91 @@
+# 部署与运维
+
+服务器上的所有操作都通过运维脚本 [`deploy/vps-deploy.sh`](../deploy/vps-deploy.sh) 完成：部署、更新、换模型、配密钥、看状态、看日志、重启、停止。不需要登录服务器改文件。
+
+## 前提
+
+- Ubuntu 22.04 / 24.04 或 Debian 12，能用 root 登录，能访问 GitHub、飞书和模型 API。
+- 代码已推到 GitHub（`being/` 和 `.env` 在 `.gitignore` 里，不会被推上去）。
+- 飞书 App ID 和 App Secret。模型 Key 可选：不填就用免费模型，以后在菜单里随时加。
+- 私有仓库要准备一个只读 token：GitHub fine-grained token，只授权这个仓库的 Contents: Read。
+
+## 第一次上线
+
+在 Mac 的仓库根目录运行：
+
+```sh
+scripts/to-vps.sh root@你的VPS --move    # 搬家（推荐）：主会话、记忆、规矩都保留
+scripts/to-vps.sh root@你的VPS           # 全新：在 VPS 上从种子播一个新的
+```
+
+`--move` 会做这几件事：
+1. 先确认，然后在本机运行 `thursday down`：导出主会话、卸生物钟、停主脑和飞书守护进程、提交住处。
+2. 把住处拷到 VPS 的 `/home/thursday/thursday/being/`。`.env`、`state/`、`.venv/` 不拷。
+3. 在 VPS 上运行部署。
+
+部署时脚本会问：
+- 仓库地址和分支（直接回车用默认值）；
+- 私有仓库 token（公开仓库直接回车）；
+- 飞书 App ID 和 App Secret；
+- 全新部署时，再选一个主模型。
+
+密钥输入不回显，写进 `being/.env`，权限 600。仓库信息记在 `/etc/thursday-ops.conf`，只有 root 能读。token 只在 root 执行 git 时临时使用，不会写进 being 能读到的 `.git/config`。
+
+全新部署完成后，在飞书里私聊机器人一句话，第一个私聊的人会被登记为主人。
+
+## 菜单
+
+```sh
+scripts/to-vps.sh root@你的VPS           # 在 Mac 上：同步最新运维脚本并打开菜单
+ssh -t root@你的VPS bash vps-deploy.sh   # 或者直接打开菜单
+```
+
+| 菜单 | 做什么 |
+|---|---|
+| 1 部署 / 更新（默认） | 见下面「部署 / 更新做了什么」 |
+| 2 状态与对账 | 模型、两个服务是否在跑、守卫最近一次巡检、磁盘、完整对账 |
+| 3 换模型 | 从列表选（免费 DeepSeek / DeepSeek / Claude / GPT / 手动输入）。缺 Key 就提示输入；换完重建必读页，重启主脑，续接原会话 |
+| 4 密钥与飞书应用 | 只显示每个 Key 有没有设置，不显示内容；可以新增、更换、删除。换了飞书应用会清掉旧应用下的主人和联系人 id，因为 open_id 按应用区分；之后私聊新机器人一句话即可重新登记主人 |
+| 5 跟它说一句话 | 以主人身份把一句话送进主脑，相当于在终端里对它说 |
+| 6 看主脑 | 进入 tmux 里的主脑界面。出来按 Ctrl-b 再按 d，不要按 Ctrl-c |
+| 7 看日志 | 飞书守护进程、守卫巡检、生物钟、今天的流水 |
+| 8 重启 | 主脑、飞书守护进程，或两个都重启 |
+| 9 升级身体 | 用种子里的 `body/` 覆盖它自己的。覆盖前先提交住处，冒烟测试不过就自动回滚 |
+| 10 停止 | 搬家前用：导出会话、停服务并禁用开机自启、提交住处 |
+
+每一项也能直接带动作运行：`bash vps-deploy.sh status`。可用的动作有 `deploy`、`status`、`model`、`keys`、`say`、`attach`、`logs`、`restart`、`upgrade`、`stop`。
+
+自动配 Key 的厂商有 deepseek、anthropic、openai、openrouter、google、moonshotai、zhipuai。其他厂商在「密钥」菜单里按变量名手动加，然后在「换模型」里手动输入模型名。模型的具体名字以 opencode 支持的为准。
+
+## 部署 / 更新做了什么
+
+1. 缺系统依赖就装：git、tmux、cron、python3-venv、rsync、e2fsprogs。时区设为 Asia/Shanghai。
+2. 建运行用户 `thursday`，开启 linger，退出登录后服务继续跑。
+3. 由 root 拉取最新代码到 `/home/thursday/thursday`。运维脚本如果有新版，会顺带替换自己。
+4. 没有住处就从种子播一个；有就保留。它自己改过的身体代码不会被覆盖。
+5. 缺飞书凭据就问。
+6. 运行 `body/bootstrap.sh`：建 Python 虚拟环境、装依赖和 opencode，生成必读页，跑冒烟测试。
+7. 以 root 安装宪法和守卫：
+   - 宪法和插件放进 `/etc/thursday/`，归 root 所有，加 `chattr +i`；
+   - 巡检由 `/etc/cron.d/thursday-guard` 每 5 分钟运行一次，日志在 `/var/log/thursday-guard.log`。第一次装时会重启主脑，让它带上插件。主人 open_id 第一次出现时会被钉在 `/var/lib/thursday-guard/owner`。
+8. 用 systemd 用户服务托管主脑和飞书守护进程，装生物钟：每分钟检查提醒，每两小时醒来，23:40 每日对齐。
+9. 跑一次守卫巡检，打印状态和对账。
+
+## 再搬到另一台 VPS
+
+在 Mac 上运行：
+
+```sh
+scripts/to-vps.sh root@新VPS --move-from root@旧VPS
+```
+
+它会依次：
+1. 在旧 VPS 上运行「停止」；
+2. 把住处经过 Mac 中转拷到新 VPS；
+3. 在新 VPS 上部署，主脑启动时导入原会话。
+
+详见 [REVIVE.md](REVIVE.md)。
+
+## 改宪法
+
+改 `deploy/guard/constitution.md`，提交推送，然后在菜单里选「部署 / 更新」。它自己改不了宪法。
