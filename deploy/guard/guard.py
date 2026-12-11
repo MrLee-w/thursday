@@ -96,19 +96,31 @@ def check_history(being: str, problems: list[str]) -> None:
             problems.append(f"住处 git 历史没能同步到 root 镜像（{why}）")
 
 
+def app_fingerprint(app_id: str) -> str:
+    return hashlib.sha256(app_id.encode()).hexdigest()[:12] if app_id else ""
+
+
 def check_owner(being: str, problems: list[str]) -> str:
+    """钉住主人 open_id。open_id 按飞书应用区分：换了应用（要有新应用的凭据，只有主人能换）就重新钉。"""
     try:
         current = json.loads(Path(being, "config/feishu.json").read_text()).get("owner_open_id", "")
     except (OSError, ValueError):
         current = ""
+    fp = app_fingerprint(env_value(being, "FEISHU_APP_ID"))
     pin = LIB / "owner"
-    if pin.exists() and pin.read_text().strip():
-        pinned = pin.read_text().strip()
+    pinned, pinned_fp = ((pin.read_text().split() if pin.exists() else []) + ["", ""])[:2]
+    if pinned and pinned_fp and pinned_fp != fp:
+        pinned = ""
+    if pinned:
         if current != pinned:
             problems.append(f"主人 open_id 被改了：登记的是 {pinned}，现在是 {current or '空'}。确实换了，主人用 root 删掉 {pin}")
+        elif not pinned_fp:
+            pin.write_text(f"{pinned}\n{fp}\n")
         return pinned
     if current:
-        pin.write_text(current + "\n")
+        pin.write_text(f"{current}\n{fp}\n")
+    elif pin.exists():
+        pin.unlink()
     return current
 
 

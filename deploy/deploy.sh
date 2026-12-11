@@ -715,6 +715,7 @@ do_keys() {
     2)
       k=$(ask "变量名（如 DEEPSEEK_API_KEY、ANTHROPIC_API_KEY、OPENAI_API_KEY）")
       [ -n "$k" ] || return 0
+      case "$k" in FEISHU_APP_ID|FEISHU_APP_SECRET) change_feishu; return 0 ;; esac
       set_env_key "$k" "$(ask_secret "$k")"
       echo "已写入 $k"
       if confirm "现在重启主脑让它生效吗"; then restart_brain; fi ;;
@@ -724,12 +725,54 @@ do_keys() {
   esac
 }
 
+# 用 App ID / Secret 换一次 tenant_access_token，确认凭据是对的。凭据走环境变量，不进命令行参数。
+feishu_creds_ok() {
+  FID="$1" FSEC="$2" python3 - <<'PY'
+import json, os, sys, urllib.request
+body = json.dumps({"app_id": os.environ["FID"], "app_secret": os.environ["FSEC"]}).encode()
+req = urllib.request.Request("https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal", body,
+                             {"Content-Type": "application/json; charset=utf-8"})
+try:
+    r = json.load(urllib.request.urlopen(req, timeout=15))
+except Exception as e:
+    print(f"连不上飞书开放平台：{type(e).__name__}"); sys.exit(2)
+if r.get("code") == 0:
+    sys.exit(0)
+print(f"飞书说凭据不对：code={r.get('code')} {r.get('msg', '')}"); sys.exit(1)
+PY
+}
+
+feishu_console_checklist() {
+  echo "新应用在飞书开放平台要配好这几样（缺一样都收不到或发不出）："
+  echo "  1. 添加应用能力 → 机器人"
+  echo "  2. 权限管理 → 开通：im:message、im:message.p2p_msg:readonly、im:message.group_at_msg:readonly、"
+  echo "     im:message:send_as_bot、im:chat:readonly"
+  echo "  3. 事件与回调 → 订阅方式选「使用长连接接收事件」→ 添加事件 im.message.receive_v1"
+  echo "     （保存长连接时飞书要求守护进程在线，所以等这里重启完再去点保存）"
+  echo "  4. 版本管理与发布 → 创建版本并发布（不发布，权限和事件都不生效）"
+  echo "  5. 同一个应用只能有一个长连接：别的机器上用这个应用的 Thursday 要先停掉"
+}
+
 change_feishu() {
-  local old_id new_id
+  local old_id new_id sec why
   old_id=$(grep '^FEISHU_APP_ID=' "$ENVF" 2>/dev/null | cut -d= -f2- || true)
   new_id=$(ask "FEISHU_APP_ID" "$old_id")
+  [ -n "$new_id" ] || { warn "App ID 不能为空"; return 0; }
+  if [ "$new_id" = "$old_id" ]; then
+    sec=$(ask_secret "FEISHU_APP_SECRET（直接回车保留原来的）")
+    [ -n "$sec" ] || sec=$(grep '^FEISHU_APP_SECRET=' "$ENVF" 2>/dev/null | cut -d= -f2- || true)
+  else
+    sec=$(ask_secret_required "新应用的 FEISHU_APP_SECRET")
+  fi
+  echo "检查凭据…"
+  if why=$(feishu_creds_ok "$new_id" "$sec"); then
+    ok "凭据有效"
+  else
+    warn "$why"
+    confirm "凭据没通过检查，仍然保存吗" || { echo "没改。"; return 0; }
+  fi
   set_env_key FEISHU_APP_ID "$new_id"
-  set_env_key FEISHU_APP_SECRET "$(ask_secret "FEISHU_APP_SECRET")"
+  set_env_key FEISHU_APP_SECRET "$sec"
   if [ -n "$old_id" ] && [ "$new_id" != "$old_id" ]; then
     # open_id 按应用区分：换应用后，旧应用下的主人、联系人 id 全部作废
     say "换了飞书应用，清掉旧应用下的主人和联系人 id"
@@ -741,10 +784,17 @@ PY"
     rm -f /var/lib/thursday-guard/owner
     as_user "'$T' build" >/dev/null
     commit_home "换飞书应用"
-    echo "换好后，用飞书私聊新机器人一句话，第一个私聊的人会被重新登记为主人。"
   fi
-  as_user "systemctl --user restart thursday-feishu"
+  wait_run "重启飞书守护进程" as_user "systemctl --user restart thursday-feishu && sleep 6" || true
+  as_user "journalctl --user -u thursday-feishu --since '-20s' --no-pager -o cat" 2>/dev/null \
+    | grep -iE "error|fail|exception|code=" | tail -n 5 | sed 's/^/    /' || true
   restart_brain
+  if [ -n "$old_id" ] && [ "$new_id" != "$old_id" ]; then
+    echo
+    feishu_console_checklist
+    echo
+    echo "都配好后，用你自己的飞书私聊新机器人一句话：第一个私聊的人会被重新登记为主人。"
+  fi
 }
 
 do_say() {

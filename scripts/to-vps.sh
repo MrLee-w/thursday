@@ -39,4 +39,14 @@ if [ "$MODE" = --move ]; then
   exec ssh -t "$HOST" "bash $REMOTE_SCRIPT deploy"
 fi
 
+# 同一个飞书应用同时有两条长连接，消息会随机落到其中一个，两边各回各的
+if [ -x being/body/bin/thursday ] && { tmux has-session -t thursday 2>/dev/null \
+     || pgrep -f "body.cli feishu" >/dev/null || crontab -l 2>/dev/null | grep -q "# thursday"; }; then
+  echo
+  echo "注意：这台 Mac 上的 Thursday 还在运行（主脑、飞书守护进程或生物钟）。"
+  echo "它和 VPS 用同一个飞书应用时，消息会随机落到其中一边，回复会错乱。"
+  read -rp "现在停掉本机的（导出会话、卸生物钟、停进程；住处和记忆不动）？[Y/n] " ok
+  if [[ ! "$ok" =~ ^[Nn] ]]; then being/body/bin/thursday down; fi
+fi
+
 exec ssh -t "$HOST" "bash $REMOTE_SCRIPT"

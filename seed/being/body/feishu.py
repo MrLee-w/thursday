@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -53,6 +54,11 @@ def open_followup(chat_id: str) -> None:
     fus = read_json(state("followups.json"), {})
     fus[chat_id] = {"until": time.time() + conf.get("followup_minutes", 10) * 60, "left": conf.get("followup_messages", 5)}
     write_json(state("followups.json"), fus)
+
+
+def app_fingerprint(app_id: str) -> str:
+    """应用指纹：open_id 按应用区分，换了应用要认得出来。只存指纹，App ID 本身不进 git。"""
+    return hashlib.sha256(app_id.encode()).hexdigest()[:12]
 
 
 class Feishu:
@@ -126,13 +132,36 @@ class Feishu:
         return resp.data.message_id if resp.data else ""
 
     # ---- 守护进程 ----
+    def _owner_chat_ok(self, chat_id: str) -> bool:
+        from lark_oapi.api.im.v1 import GetChatRequest
+
+        return self.client.im.v1.chat.get(GetChatRequest.builder().chat_id(chat_id).build()).success()
+
+    def adopt_app(self) -> None:
+        """换了飞书应用（不管是菜单换的还是直接改 .env）：旧应用下的主人、联系人、名字缓存都作废，等主人重新私聊登记。"""
+        conf, fp = cfg("feishu"), app_fingerprint(self.app_id)
+        if conf.get("app_fp") == fp:
+            return
+        changed = bool(conf.get("app_fp"))
+        if not changed and conf.get("owner_chat_id"):
+            changed = not self._owner_chat_ok(conf["owner_chat_id"])  # 没指纹的旧住处：看主人的私聊在这个应用下还在不在
+        if changed:
+            conf.update(owner_open_id="", owner_chat_id="", contacts={})
+            write_json(state("names.json"), {})
+            ledger("飞书应用换了：旧应用下的主人、联系人 id 作废，等主人私聊新机器人重新登记")
+            logger.warning("飞书应用换了，主人要重新私聊机器人一句话来登记")
+        conf["app_fp"] = fp
+        save_cfg("feishu", conf)
+
     def run(self) -> None:
         lark = self.lark
+        self.adopt_app()
         logger.info("机器人 open_id：%s", self.bot_open_id() or "未知")
         threading.Thread(target=self._heartbeat, daemon=True).start()
         handler = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(
             lambda data: threading.Thread(target=self._handle, args=(data,), daemon=True).start()).build()
-        lark.ws.Client(self.app_id, self.secret, event_handler=handler, log_level=lark.LogLevel.WARNING).start()
+        # INFO 级会记下长连接连上 / 断开，排查「收不到消息」时要看
+        lark.ws.Client(self.app_id, self.secret, event_handler=handler, log_level=lark.LogLevel.INFO).start()
 
     def _heartbeat(self) -> None:
         while True:
@@ -152,6 +181,7 @@ class Feishu:
 
         try:
             msg, sender = data.event.message, data.event.sender
+            logger.info("收到飞书事件：%s %s", msg.chat_type, msg.message_type)
             if sender.sender_type != "user" or not self._first_time(msg.message_id):
                 return
             open_id = sender.sender_id.open_id
